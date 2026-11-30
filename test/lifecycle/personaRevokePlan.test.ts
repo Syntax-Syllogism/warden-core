@@ -116,7 +116,9 @@ describe('persona revocation plan', () => {
       membershipRows: [],
       ledgerTargets: new Map(),
     });
-    expect(plan.warnings).to.deep.equal(['removedUnmanagedGrant: Support for alice.']);
+    expect(plan.warnings).to.deep.equal([
+      'Removed Support from alice, but the ledger has no record of persona "support" granting it.',
+    ]);
     expect(plan.rows.filter((entry) => entry.detail === 'missing')).to.have.length(1);
     expect(plan.rows.filter((entry) => entry.action === 'unresolved')).to.have.length(1);
   });
@@ -134,7 +136,9 @@ describe('persona revocation plan', () => {
       ledgerTargets: new Map([['support', new Set(['0PSshared'])]]),
     });
 
-    expect(plan.warnings).to.deep.equal(['removedUnmanagedGrant: Shared for alice.']);
+    expect(plan.warnings).to.deep.equal([
+      'Removed Shared from alice, but the ledger has no record of persona "sales" granting it.',
+    ]);
   });
 
   it('does not remove access while a retained persona definition is missing', () => {

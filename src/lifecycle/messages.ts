@@ -12,6 +12,8 @@ const TEXT: Record<string, string> = {
   errorDuplicateExternalIdMatch: 'Multiple users matched %s="%s".',
   errorPromptDeclined: 'Operation cancelled.',
   warningPromptTimeout: 'Warning confirmation timed out after 10 seconds.',
+  warningPersonaNotHeld: 'Persona "%s" is not held by %s; nothing to remove for it.',
+  warningRemovedUnmanagedGrant: 'Removed %s from %s, but the ledger has no record of persona "%s" granting it.',
   warningMissingUserLogin: 'No UserLogin row was found for this user.',
   promptContinue: 'Continue with this operation?',
 };

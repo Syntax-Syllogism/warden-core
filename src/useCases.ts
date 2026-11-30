@@ -356,7 +356,8 @@ const buildPersonaTargetState = (options: {
 
   if (removePersonas !== 'all') {
     for (const persona of removePersonas) {
-      if (!heldPersonas.includes(persona)) result.warnings.push(`personaNotHeld: ${persona} for ${target.key}.`);
+      if (!heldPersonas.includes(persona))
+        result.warnings.push(lifecycleMessage('warningPersonaNotHeld', [persona, target.key]));
     }
   }
   const dryRun = flags['dry-run'] === true;

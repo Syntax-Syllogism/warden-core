@@ -4,6 +4,7 @@ import type { PersonaDefinition } from '../spec/personaDefinitions.js';
 import type { GroupMemberRow, PermissionSetAssignmentRow } from './assignmentState.js';
 import { groupMemberLabel, permissionSetAssignmentLabel } from './assignmentState.js';
 import type { LabelBundle } from './types.js';
+import { lifecycleMessage } from './messages.js';
 import type { StripFlags, StripStep } from './stripPlan.js';
 
 export type PersonaRevocationCategory = RevocationPlanRow['category'];
@@ -164,7 +165,8 @@ const addUnmanagedWarnings = (
 ): void => {
   if (!ledgerTargets) return;
   for (const name of grantingNames) {
-    if (!ledgerTargets.get(name)?.has(targetId)) warnings.push(`removedUnmanagedGrant: ${detail} for ${userKey}.`);
+    if (!ledgerTargets.get(name)?.has(targetId))
+      warnings.push(lifecycleMessage('warningRemovedUnmanagedGrant', [detail, userKey, name]));
   }
 };
 

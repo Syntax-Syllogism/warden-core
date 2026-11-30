@@ -223,8 +223,44 @@ describe('command use cases', () => {
     expect(plan.preview.users[0]?.status).to.equal('planned');
     expect(plan.preview.summary).to.deep.include({ changed: 1, unchanged: 0 });
     expect(plan.states[0]?.result.warnings).to.include(
-      'removedUnmanagedGrant: Support User for Username:alice@example.test.'
+      'Removed Support User from Username:alice@example.test, but the ledger has no record of persona "support" granting it.'
     );
+  });
+
+  it('warns in plain language when asked to remove a persona the user does not hold', async () => {
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes('FROM User WHERE'))
+        return { records: [{ Id: '005user', IsActive: true, Name: 'Alice', Username: 'alice@example.test' }] };
+      if (soql.includes('FROM PermissionSet WHERE'))
+        return { records: [{ Id: '0PSsales', Name: 'Sales_User', Label: 'Sales User' }] };
+      return { records: [] };
+    });
+    const conn = {
+      query,
+      describe: sinon.stub().resolves({
+        fields: [{ name: 'Username', createable: true, updateable: true, filterable: true, externalId: true }],
+      }),
+    } as never;
+    const plan = await strip.plan(conn, {
+      user: 'Username:alice@example.test',
+      usersDoc: { users: [{ Username: 'alice@example.test', match: 'Username', personas: ['support'] }] },
+      personasDoc: {
+        personas: { support: { permissionSets: ['Support_User'] }, sales: { permissionSets: ['Sales_User'] } },
+      },
+      personas: ['sales'],
+      keepPermsets: false,
+      keepPermsetGroups: false,
+      keepPublicGroups: false,
+      keepQueues: false,
+      keepLicenses: false,
+      noFreeze: false,
+      noDeactivate: false,
+    });
+    const warnings = plan.states[0]?.result.warnings ?? [];
+    expect(warnings).to.include(
+      'Persona "sales" is not held by Username:alice@example.test; nothing to remove for it.'
+    );
+    expect(warnings.some((warning) => warning.startsWith('personaNotHeld'))).to.equal(false);
   });
 
   it('loads persona definitions from a path when users are supplied in memory', async () => {
@@ -343,10 +379,10 @@ describe('command use cases', () => {
     });
 
     expect(plan.states.find((state) => state.target.Id === '005alice')?.result.warnings).not.to.include(
-      'removedUnmanagedGrant: Support User for Username:alice@example.test.'
+      'Removed Support User from Username:alice@example.test, but the ledger has no record of persona "support" granting it.'
     );
     expect(plan.states.find((state) => state.target.Id === '005bob')?.result.warnings).to.include(
-      'removedUnmanagedGrant: Support User for Username:bob@example.test.'
+      'Removed Support User from Username:bob@example.test, but the ledger has no record of persona "support" granting it.'
     );
   });
 

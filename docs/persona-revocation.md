@@ -12,17 +12,17 @@ options schema rejects both. An empty `personas` array is not persona mode.
 
 ## Options
 
-| Option                                                                | Behavior in persona mode                                                                                                            |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `personas`                                                            | Persona API names to remove. Each name must be held by the user; a name the user does not hold produces a `personaNotHeld` warning. |
-| `allPersonas`                                                         | Remove every persona the user holds. Default `false`.                                                                               |
-| `personasPath`                                                        | Persona definitions file. Used with `usersPath` or `usersDoc`.                                                                      |
-| `personasDoc`                                                         | In-memory persona definitions document, for callers without a filesystem.                                                           |
-| `personaSource`                                                       | `file` (default) or `org`. See [Held personas](#held-personas).                                                                     |
-| `freeze`                                                              | Freeze the user before removal. Default `false` in persona mode.                                                                    |
-| `deactivate`                                                          | Deactivate the user after removal. Default `false` in persona mode.                                                                 |
-| `noFreeze`, `noDeactivate`                                            | Still force freeze or deactivate off when set, as in full strip.                                                                    |
-| `keepPermsets`, `keepPermsetGroups`, `keepPublicGroups`, `keepQueues` | Skip that category. The plan still reports the row, as a skipped notice.                                                            |
+| Option                                                                | Behavior in persona mode                                                                                                      |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `personas`                                                            | Persona API names to remove. Each name must be held by the user; a name the user does not hold produces a "not held" warning. |
+| `allPersonas`                                                         | Remove every persona the user holds. Default `false`.                                                                         |
+| `personasPath`                                                        | Persona definitions file. Used with `usersPath` or `usersDoc`.                                                                |
+| `personasDoc`                                                         | In-memory persona definitions document, for callers without a filesystem.                                                     |
+| `personaSource`                                                       | `file` (default) or `org`. See [Held personas](#held-personas).                                                               |
+| `freeze`                                                              | Freeze the user before removal. Default `false` in persona mode.                                                              |
+| `deactivate`                                                          | Deactivate the user after removal. Default `false` in persona mode.                                                           |
+| `noFreeze`, `noDeactivate`                                            | Still force freeze or deactivate off when set, as in full strip.                                                              |
+| `keepPermsets`, `keepPermsetGroups`, `keepPublicGroups`, `keepQueues` | Skip that category. The plan still reports the row, as a skipped notice.                                                      |
 
 `keepLicenses` is accepted by the schema, but persona mode never removes
 permission set licenses, so it has no effect there.
@@ -73,7 +73,7 @@ unresolved and plans no access removal until its coverage is known.
 Manual grants of the same target are removed, because they cannot be told
 apart from persona-derived access without ledger data. If a caller passes
 `ledgerTargets` to the planner, each removed target without a ledger row for
-that user and removed persona produces a `removedUnmanagedGrant` warning. The
+that user and removed persona produces an unmanaged-grant warning. The
 `strip` use case accepts provenance rows with `userId`, `persona`, and
 `targetId`, scopes them to each selected user, groups them by removed persona,
 and passes the resulting provenance map through to both its live and preview
