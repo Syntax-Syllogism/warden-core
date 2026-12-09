@@ -130,7 +130,7 @@ describe('lifecycle snapshot state', () => {
     expect(conn.query.called).to.equal(false);
   });
 
-  it('falls back to direct names when relationship values are null', async () => {
+  it('falls back to direct names across query pages when relationship values are null', async () => {
     const conn = {
       query: sinon.stub().callsFake(async (soql: string) => {
         if (soql.includes('FROM PermissionSet WHERE')) return { records: [{ Id: '0PS1', Name: 'Fallback_Perms' }] };
@@ -139,10 +139,9 @@ describe('lifecycle snapshot state', () => {
         }
         if (soql.includes('FROM Group WHERE')) {
           return {
-            records: [
-              { Id: '00G1', DeveloperName: 'Fallback_Public' },
-              { Id: '00G2', DeveloperName: 'Fallback_Queue' },
-            ],
+            records: [{ Id: '00G1', DeveloperName: 'Fallback_Public' }],
+            done: false,
+            nextRecordsUrl: '/group/2',
           };
         }
         if (soql.includes('FROM PermissionSetLicense WHERE')) {
@@ -150,6 +149,13 @@ describe('lifecycle snapshot state', () => {
         }
         return { records: [] };
       }),
+      queryMore: sinon
+        .stub()
+        .withArgs('/group/2')
+        .resolves({
+          records: [{ Id: '00G2', DeveloperName: 'Fallback_Queue' }],
+          done: true,
+        }),
     };
     const snapshot = await buildSnapshotFile(
       conn as never,

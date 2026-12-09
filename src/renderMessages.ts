@@ -1,4 +1,5 @@
 import type { MessageLookup } from './lifecycle/diffOutput.js';
+import { verificationViolationText } from './lifecycle/messages.js';
 import type { CommandId } from './useCase.js';
 
 const text: Record<string, string> = {
@@ -38,12 +39,7 @@ const text: Record<string, string> = {
   unfrozen: 'Unfroze.',
   'verify.summary': 'Verified %s users: %s conformant, %s non-conformant.',
   'verify.user': '%s: non-conformant',
-  'verify.violation.error': 'error: %s',
-  'verify.violation.extra': '%s extra (sync): %s',
-  'verify.violation.missing': '%s missing: %s',
-  'verify.violation.notFound': 'user not found',
-  'verify.violation.profile': 'profile mismatch: %s -> %s',
-  'verify.violation.role': 'role mismatch: %s -> %s',
+  ...verificationViolationText,
   wouldActivate: 'Would activate.',
   wouldAddPublicGroupMember: 'Would add %s public group memberships.',
   wouldAddQueueMember: 'Would add %s queue memberships.',

@@ -113,15 +113,22 @@ describe('command use cases', () => {
     }
   });
 
-  it('keeps a write plan JSON-safe and emits progress around planning', async () => {
+  it('keeps a write plan JSON-safe and plans freeze updates from subsequent login pages', async () => {
     const query = sinon.stub().callsFake(async (soql: string) => {
       if (soql.includes('FROM User WHERE'))
         return { records: [{ Id: '005user', IsActive: true, Name: 'Alice', Username: 'alice@example.test' }] };
-      if (soql.includes('FROM UserLogin')) return { records: [{ Id: '0LL', UserId: '005user', IsFrozen: false }] };
+      if (soql.includes('FROM UserLogin')) return { records: [], done: false, nextRecordsUrl: '/logins/2' };
       return { records: [] };
     });
     const conn = {
       query,
+      queryMore: sinon
+        .stub()
+        .withArgs('/logins/2')
+        .resolves({
+          records: [{ Id: '0LL', UserId: '005user', IsFrozen: false }],
+          done: true,
+        }),
       describe: sinon.stub().resolves({
         fields: [{ name: 'Username', createable: true, updateable: true, filterable: true, externalId: true }],
       }),
@@ -142,6 +149,51 @@ describe('command use cases', () => {
     );
     expect(result.summary.changed).to.equal(1);
     expect(update.calledOnce).to.equal(true);
+  });
+
+  it('reports the completed freeze batch on cancellation before the next write', async () => {
+    const controller = new AbortController();
+    const users: FreezePlan['users'] = Array.from({ length: 201 }, (_, index) => ({
+      key: `user-${index}`,
+      status: 'planned',
+      actions: [],
+      skipped: [],
+      warnings: [],
+      errors: [],
+    }));
+    const plan: FreezePlan = {
+      direction: 'freeze',
+      users,
+      updates: users.map(({ key }, resultIndex) => ({
+        resultIndex,
+        row: { Id: `login-${key}`, IsFrozen: true },
+        actionKey: 'frozen',
+      })),
+      warnings: [],
+    };
+    const completedResults = plan.updates
+      .slice(0, 200)
+      .map(({ row }, index) =>
+        index === 1 ? { success: false, errors: [{ message: 'Rejected' }] } : { success: true, id: row.Id, errors: [] }
+      );
+    const update = sinon.stub().callsFake(async () => {
+      controller.abort();
+      return completedResults;
+    });
+
+    try {
+      await freeze.apply({ sobject: () => ({ update }) } as never, plan, { signal: controller.signal });
+      expect.fail('Expected cancellation.');
+    } catch (error) {
+      expect(error).to.be.instanceOf(WardenError);
+      expect(error).to.have.property('code', 'cancelled');
+      expect(error).to.have.deep.property('data', { completedResults });
+    }
+    sinon.assert.calledOnceWithExactly(
+      update,
+      plan.updates.slice(0, 200).map(({ row }) => row),
+      { allOrNone: false }
+    );
   });
 
   it('builds a strip plan from resolved target and assignment state', async () => {
@@ -517,6 +569,88 @@ describe('command use cases', () => {
     expect(JSON.parse(JSON.stringify(plan))).to.deep.equal(plan);
     expect(events).to.deep.equal(['start', 'complete']);
   });
+
+  for (const legacy of [false, true]) {
+    it(`batches frozen logins for provision preview and live execution (${
+      legacy ? 'legacy' : 'callable'
+    })`, async () => {
+      const users = Array.from({ length: 5 }, (_, index) => ({
+        Id: `005existing${index}`,
+        Username: `user${index}@example.test`,
+        IsActive: true,
+      }));
+      const create = sinon.stub().resolves([{ id: '005new', success: true }]);
+      const update = sinon
+        .stub()
+        .callsFake(async (rows: Array<{ Id: string }>) => rows.map(({ Id }) => ({ id: Id, success: true })));
+      const unfreezeLogins = sinon.stub().resolves([{ success: true }]);
+      const query = sinon.stub().callsFake(async (soql: string) => {
+        if (soql.includes('FROM User WHERE')) return { records: users };
+        if (soql.includes('FROM Profile WHERE')) return { records: [{ Id: '00e000000000001' }] };
+        if (soql.includes('FROM UserLogin')) {
+          return {
+            records: [
+              { Id: 'preview-login', UserId: users[0].Id, IsFrozen: !create.called },
+              { Id: 'existing-login', UserId: users[1].Id, IsFrozen: create.called },
+              ...(create.called ? [{ Id: 'new-login', UserId: '005new', IsFrozen: true }] : []),
+            ],
+          };
+        }
+        return { records: [] };
+      });
+      const sobject = sinon.stub();
+      sobject.withArgs('User').returns({ create, update });
+      sobject.withArgs('UserLogin').returns({ update: unfreezeLogins });
+      const conn = { query, sobject, describe: sinon.stub().resolves({ fields: userFields }) } as never;
+      const options = {
+        usersDoc: {
+          users: [
+            ...users.map(({ Username }) => ({ Username, match: 'Username', personas: ['baseline'] })),
+            {
+              Username: 'new@example.test',
+              LastName: 'New',
+              Email: 'new@example.test',
+              TimeZoneSidKey: 'America/New_York',
+              LocaleSidKey: 'en_US',
+              EmailEncodingKey: 'UTF-8',
+              LanguageLocaleKey: 'en_US',
+              personas: ['baseline'],
+            },
+          ],
+        },
+        personasDoc: { personas: { baseline: { profile: '00e000000000001' } } },
+        fuzzyUsername: false,
+      };
+      const plan = legacy ? undefined : await provision.plan(conn, options);
+      const preview =
+        plan?.preview ?? (await new ProvisionUserUseCase().execute({ connection: conn, ...options, dryRun: true }));
+      const loginQueries = () =>
+        query.args.map(([soql]) => soql as string).filter((soql) => soql.includes('FROM UserLogin'));
+      expect(loginQueries()).to.have.length(1);
+      expect(loginQueries()[0]).to.contain(
+        "UserId IN ('005existing0','005existing1','005existing2','005existing3','005existing4')"
+      );
+      expect(
+        preview.users.filter((user) => user.actions.includes('wouldUnfreeze')).map((user) => user.id)
+      ).to.deep.equal([users[0].Id]);
+      expect(unfreezeLogins.called).to.equal(false);
+
+      query.resetHistory();
+      const result = plan
+        ? await provision.apply(conn, plan)
+        : await new ProvisionUserUseCase().execute({ connection: conn, ...options, dryRun: false });
+
+      expect(loginQueries()).to.have.length(1);
+      expect(loginQueries()[0]).to.contain("'005new'");
+      expect(result.users.filter((user) => user.actions.includes('unfrozen')).map((user) => user.id)).to.deep.equal([
+        users[1].Id,
+        '005new',
+      ]);
+      expect(unfreezeLogins.callCount).to.equal(2);
+      expect(unfreezeLogins.calledWith([{ Id: 'existing-login', IsFrozen: false }])).to.equal(true);
+      expect(unfreezeLogins.calledWith([{ Id: 'new-login', IsFrozen: false }])).to.equal(true);
+    });
+  }
 
   for (const cleanupOnFailure of [true, false, undefined]) {
     it(`cleans failed User saves only when opted in (${cleanupOnFailure})`, async () => {
@@ -983,7 +1117,7 @@ describe('command use cases', () => {
     expect(JSON.parse(JSON.stringify(plan))).to.deep.equal(plan);
   });
 
-  it('applies a JSON-cloned restore plan with activation, unfreeze, and permission set DML', async () => {
+  it('applies a JSON-cloned restore plan with activation, unfreeze, and a permission set resolved on a later page', async () => {
     const query = sinon.stub().callsFake(async (soql: string) => {
       if (soql.includes('FROM User WHERE'))
         return {
@@ -999,10 +1133,21 @@ describe('command use cases', () => {
         };
       if (soql.includes('FROM UserLogin WHERE'))
         return { records: [{ Id: '0LL1', UserId: '005user', IsFrozen: true }] };
-      if (soql.includes('FROM PermissionSet WHERE')) return { records: [{ Id: '0PS1', Name: 'PS_Admin' }] };
+      if (soql.includes('FROM PermissionSet WHERE'))
+        return { records: [], done: false, nextRecordsUrl: '/permissions/2' };
       return { records: [] };
     });
-    const conn = { query, describe: sinon.stub().resolves({ fields: userFields }) } as never;
+    const conn = {
+      query,
+      queryMore: sinon
+        .stub()
+        .withArgs('/permissions/2')
+        .resolves({
+          records: [{ Id: '0PS1', Name: 'PS_Admin' }],
+          done: true,
+        }),
+      describe: sinon.stub().resolves({ fields: userFields }),
+    } as never;
     const plan = await restore.plan(conn, {
       snapshotDoc: {
         snapshotVersion: 1,

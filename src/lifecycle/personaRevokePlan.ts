@@ -250,7 +250,7 @@ export const planPersonaRevocation = (input: PersonaRevocationInput): PersonaRev
       addUnmanagedWarnings(warnings, input.ledgerTargets, grantingNames, targetId, detail, userKey);
       if (hasFlag(flags, 'dry-run')) continue;
       const existing = stepsByCategory.get(category);
-      if (existing && existing.kind === 'delete') {
+      if (existing?.kind === 'delete') {
         existing.ids.push(...holdings.ids);
         existing.items.push(...holdings.items);
       } else {

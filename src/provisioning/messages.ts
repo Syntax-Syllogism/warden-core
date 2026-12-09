@@ -6,6 +6,7 @@ const TEXT: Record<string, string> = {
   errorPromptDeclined: 'Provisioning cancelled because warnings were not confirmed.',
   warningPromptTimeout: 'Warning confirmation timed out after 10 seconds.',
   warningReferenceMissing: '%s reference "%s" was not found.',
+  warningReferenceAmbiguous: 'UserRole reference "%s" matches multiple roles (%s); using %s.',
   errorFieldNotWritable: 'Field %s is not %s.',
   errorReferenceRequiredMissing: 'Required %s reference "%s" was not found.',
   errorDuplicateExternalIdMatch: 'Multiple users matched %s="%s".',

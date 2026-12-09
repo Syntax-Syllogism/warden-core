@@ -1,4 +1,5 @@
 import type { Connection } from '@salesforce/core';
+import { queryAll } from '../shared/soql.js';
 import { asArray, batch, soqlIn, formatSaveError, type SaveResult } from '../shared/sfUtils.js';
 import { RELATED_DML_CHUNK_SIZE } from './plan.js';
 import { isAbsent } from './sources.js';
@@ -154,7 +155,7 @@ export const applyRelatedPhase = async (
     if (creates.length > 0) {
       await runPartitionedDml(
         creates,
-        (payloads) => conn.sobject(sobject).create(payloads, { allOrNone: false }) as Promise<SaveResult[]>,
+        (payloads) => conn.sobject(sobject).create(payloads, { allOrNone: false }),
         resultsByPlanId,
         beforeBatch
       );
@@ -163,9 +164,7 @@ export const applyRelatedPhase = async (
       await runPartitionedDml(
         updates,
         (payloads) =>
-          conn.sobject(sobject).update(payloads as Array<JsonRecord & { Id: string }>, { allOrNone: false }) as Promise<
-            SaveResult[]
-          >,
+          conn.sobject(sobject).update(payloads as Array<JsonRecord & { Id: string }>, { allOrNone: false }),
         resultsByPlanId,
         beforeBatch
       );
@@ -206,6 +205,16 @@ const collectLinkReads = (
   return reads;
 };
 
+const resolveLinkValue = (
+  plan: RelatedRecordPlan,
+  field: string,
+  recordId: string | undefined,
+  queriedValue: unknown
+): unknown => {
+  if (plan.existingId) return Object.hasOwn(plan.fields, field) ? plan.fields[field] : plan.linkValue;
+  return field.toLowerCase() === 'id' ? recordId : queriedValue;
+};
+
 /** Apply the before stage and resolve linking fields before any User save. */
 export const applyBeforeRelatedPhase = async (
   conn: Connection,
@@ -222,7 +231,7 @@ export const applyBeforeRelatedPhase = async (
       beforeBatch();
       try {
         // eslint-disable-next-line no-await-in-loop
-        const rows = (await conn.query<Record<string, unknown>>(`${prefix}${soqlIn(chunk)})`)).records;
+        const rows = await queryAll<Record<string, unknown>>(conn, `${prefix}${soqlIn(chunk)})`);
         for (const row of rows) values.set(`${key}|${String(row.Id)}`, row[group.field]);
       } catch (error) {
         for (const id of chunk) readErrors.set(`${key}|${id}`, error instanceof Error ? error.message : String(error));
@@ -238,13 +247,7 @@ export const applyBeforeRelatedPhase = async (
       const result = results.find((r) => r.relationship === plan.relationship);
       if (result?.status !== 'applied') continue;
       const key = `${plan.sobject}|${plan.linkUser.fromRelatedField}|${result.recordId ?? ''}`;
-      const value = plan.existingId
-        ? Object.hasOwn(plan.fields, plan.linkUser.fromRelatedField)
-          ? plan.fields[plan.linkUser.fromRelatedField]
-          : plan.linkValue
-        : plan.linkUser.fromRelatedField.toLowerCase() === 'id'
-        ? result.recordId
-        : values.get(key);
+      const value = resolveLinkValue(plan, plan.linkUser.fromRelatedField, result.recordId, values.get(key));
       if (isAbsent(value)) {
         result.status = 'failed';
         result.error = `Cannot resolve ${plan.sobject}.${plan.linkUser.fromRelatedField} for User.${

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { UserFieldMeta } from '../matching/index.js';
 import { DefinitionError } from '../provisioning/errors.js';
+import { coerceToString } from './sfUtils.js';
 
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
@@ -246,7 +247,7 @@ export const restoreCsvFormula = (value: string): string =>
   value.startsWith("'") && FORMULA_PREFIX.test(value.slice(1)) ? value.slice(1) : value;
 
 export const csvEscape = (value: unknown): string => {
-  const text = value === null || value === undefined ? '' : String(value);
+  const text = coerceToString(value ?? '');
   const escaped = neutralizeCsvFormula(text).replaceAll('"', '""');
   return /[,"\n\r]/.test(escaped) ? `"${escaped}"` : escaped;
 };

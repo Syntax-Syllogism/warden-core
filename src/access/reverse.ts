@@ -114,22 +114,24 @@ const addSource = (map: Map<string, GrantSource[]>, permissionSetId: string, sou
 
 const permissionSetSource = (id: string, parent: PermissionSetParent | undefined): GrantSource => {
   const isProfile = parent?.IsOwnedByProfile === true;
+  const name = parent?.Name ?? id;
+  const profileName = parent?.Profile?.Name;
   return {
     assignmentType: isProfile ? 'Profile' : 'PermissionSet',
     sourceId: isProfile ? parent?.ProfileId ?? id : id,
-    sourceName: isProfile ? parent?.Profile?.Name ?? parent?.Name ?? id : parent?.Name ?? id,
-    sourceApiName: parent?.DeveloperName ?? parent?.Name ?? id,
-    sourceLabel: parent?.Profile?.Name ?? parent?.Label ?? parent?.Name ?? id,
+    sourceName: isProfile ? profileName ?? name : name,
+    sourceApiName: parent?.DeveloperName ?? name,
+    sourceLabel: profileName ?? parent?.Label ?? name,
   };
 };
 
-// eslint-disable-next-line complexity
-const collectGrantContext = async (
+// eslint-disable-next-line complexity -- Keep assignment and group-component provenance together while populating the grant context.
+async function collectGrantContext(
   conn: Connection,
   userId: string,
   profileMetadataNames: Map<string, string>,
   mutingMetadataNames: Map<string, string>
-): Promise<GrantContext> => {
+): Promise<GrantContext> {
   const assignments = await queryAll<PermissionSetAssignmentRow>(
     conn,
     [
@@ -253,7 +255,7 @@ const collectGrantContext = async (
     metadataNameByPermissionSetId,
     mutingMetadataNameByPsgId,
   };
-};
+}
 
 const recordTypeMetadataFailure = (type: MetadataType, name: string, cause: unknown): UserAccessError =>
   new UserAccessError('errorRecordTypeMetadataReadFailed', [type, name], cause);
@@ -345,12 +347,12 @@ const baseRow = (
   viaPermissionSetName: source.viaPermissionSetName,
 });
 
-// eslint-disable-next-line complexity
-const resolveReverse = async (
+// eslint-disable-next-line complexity -- Keep each target's grant and muting queries together before assembling the audit result.
+async function resolveReverse(
   conn: Connection,
   user: ReverseAccessUser,
   target: ValidatedAccessTarget
-): Promise<UserAccessResult> => {
+): Promise<UserAccessResult> {
   const profileMetadataNames =
     target.type === 'record-type' ? await profileMetadataNamesById(conn) : new Map<string, string>();
   const mutingMetadataNames =
@@ -590,7 +592,7 @@ const resolveReverse = async (
     sobjectType: target.sobjectType,
     fieldApiName: target.fieldApiName,
   });
-};
+}
 
 export const resolveReverseAccess = async (
   conn: Connection,

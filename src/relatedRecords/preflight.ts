@@ -1,9 +1,9 @@
 import type { Connection } from '@salesforce/core';
 import type { UserFieldMeta } from '../provisioning/planner.js';
-import { soqlIn } from '../shared/sfUtils.js';
+import { chunkValues, queryAllInChunks, soqlIn } from '../shared/soql.js';
 import { describeSobject, type SobjectDescribeCache, type SobjectDescribeInfo } from '../shared/userFields.js';
+import { provisioningMessage } from '../provisioning/messages.js';
 import type { RelatedCatalog, RelatedMessage, RelationshipDef } from './types.js';
-import { relatedRecordsMessage } from './messages.js';
 
 export type RelatedPreflightResult = {
   eligible: Set<string>;
@@ -64,10 +64,18 @@ const queryRecordTypes = async (
     'IsActive',
     ...(personAccountsEnabled ? ['IsPersonType'] : []),
   ];
-  const soql =
-    `SELECT ${columns.join(', ')} FROM RecordType ` +
-    `WHERE SobjectType IN (${soqlIn(sobjects)}) AND DeveloperName IN (${soqlIn(developerNames)})`;
-  return (await conn.query<RecordTypeRow>(soql)).records;
+  const rows: RecordTypeRow[] = [];
+  for (const sobjectChunk of chunkValues(sobjects)) {
+    const prefix = `SELECT ${columns.join(', ')} FROM RecordType WHERE SobjectType IN (${soqlIn(sobjectChunk)})`;
+    // eslint-disable-next-line no-await-in-loop
+    const records = await queryAllInChunks<RecordTypeRow>(
+      conn,
+      developerNames,
+      (chunk) => `${prefix} AND DeveloperName IN (${soqlIn(chunk)})`
+    );
+    rows.push(...records);
+  }
+  return rows;
 };
 
 /**
@@ -146,6 +154,16 @@ const checkFieldMetadata = (
   return undefined;
 };
 
+const canLinkUser = (
+  link: NonNullable<RelationshipDef['linkUser']>,
+  described: SobjectDescribeInfo,
+  userFieldMap: Map<string, UserFieldMeta> | undefined
+): boolean => {
+  const userField = userFieldMap?.get(link.userField.toLowerCase());
+  const sourceField = described.fields.get(link.fromRelatedField.toLowerCase());
+  return Boolean(userField?.createable && userField.updateable && sourceField && sourceField.readable !== false);
+};
+
 /**
  * Validate every relationship at least one user selected, once per batch.
  *
@@ -160,7 +178,7 @@ export const runRelatedPreflight = async (options: {
   userFieldMap?: Map<string, UserFieldMeta>;
   message?: RelatedMessage;
 }): Promise<RelatedPreflightResult> => {
-  const { conn, catalog, selected, cache, message = relatedRecordsMessage } = options;
+  const { conn, catalog, selected, cache, message = provisioningMessage } = options;
   const result = emptyPreflightResult();
   const names = [...new Set(selected)].filter((name) => Boolean(catalog.relationships[name]));
   if (names.length === 0) return result;
@@ -200,16 +218,12 @@ export const runRelatedPreflight = async (options: {
       result.ineligible.set(name, message('errorRelatedSobjectNotQueryable', [def.sobject]));
       continue;
     }
-    if (def.linkUser) {
-      const userField = options.userFieldMap?.get(def.linkUser.userField.toLowerCase());
-      const sourceField = described.fields.get(def.linkUser.fromRelatedField.toLowerCase());
-      if (!userField?.createable || !userField.updateable || !sourceField || sourceField.readable === false) {
-        result.ineligible.set(
-          name,
-          `Cannot link ${def.sobject}.${def.linkUser.fromRelatedField} to User.${def.linkUser.userField}: field access is unavailable.`
-        );
-        continue;
-      }
+    if (def.linkUser && !canLinkUser(def.linkUser, described, options.userFieldMap)) {
+      result.ineligible.set(
+        name,
+        `Cannot link ${def.sobject}.${def.linkUser.fromRelatedField} to User.${def.linkUser.userField}: field access is unavailable.`
+      );
+      continue;
     }
     const fieldProblem = checkFieldMetadata(def, described.fields, message);
     if (fieldProblem) {

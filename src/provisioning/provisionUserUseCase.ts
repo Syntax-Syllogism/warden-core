@@ -37,7 +37,13 @@ import {
   type OrderedUserResult,
   type UserResult,
 } from './userPlan.js';
-import { applySavedPlan, executeBulkUserSaves, markRelatedUnapplied, planDryRunResult } from './userSave.js';
+import {
+  applySavedPlan,
+  executeBulkUserSaves,
+  loadFrozenLoginIdsByUser,
+  markRelatedUnapplied,
+  planDryRunResult,
+} from './userSave.js';
 export type { OrderedUserResult, UserPlan, UserResult } from './userPlan.js';
 export type { PermissionSetLicenseSummary, UserLicenseUsage } from './licenseUsage.js';
 
@@ -190,8 +196,12 @@ export class ProvisionUserUseCase {
     refs: ResolvedRefs,
     validationResults: OrderedUserResult[]
   ): Promise<OrderedUserResult[]> {
+    const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
+      conn,
+      plans.filter((plan) => plan.errors.length === 0).map((plan) => plan.existing?.Id)
+    );
     const plannedResults = await runBatches(plans, this.userProcessConcurrency, (plan) =>
-      planDryRunResult({ conn, plan, refs })
+      planDryRunResult({ conn, plan, refs, frozenLoginIdsByUser })
     );
     return validationResults.concat(plannedResults);
   }
@@ -240,8 +250,12 @@ export class ProvisionUserUseCase {
         );
       }
     }
+    const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
+      conn,
+      savedOutcomes.map((outcome) => outcome.id)
+    );
     const postSaveResults = await runBatches(savedOutcomes, this.userProcessConcurrency, (outcome) =>
-      applySavedPlan({ conn, outcome, refs, message })
+      applySavedPlan({ conn, outcome, refs, message, frozenLoginIdsByUser })
     );
     const results = invalidResults.concat(saveFailures, postSaveResults);
     if (cleanupOnFailure) {

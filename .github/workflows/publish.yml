@@ -1,7 +1,5 @@
 # Publishes to npm when the private release process pushes the `release` branch.
-# Uses npm provenance (OIDC) — no NPM_TOKEN secret required if the package is
-# configured for trusted publishing; otherwise add NPM_TOKEN and a
-# `- run: echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc` step.
+# Authenticates exclusively through npm trusted publishing (OIDC), with provenance.
 name: Publish to npm
 
 on:
@@ -40,15 +38,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build
-        run: npm run build
+      - name: Build and verify generated schemas
+        run: npm run schemas:check
 
       - name: Test
-        run: npm run test
+        run: npm test
 
       - name: Verify package contents
         run: npm run pack:check
 
-      # Authenticates through npm trusted publishing (OIDC); no token needed.
+      # Reuse the validated build without rerunning prepack.
       - name: Publish to npm
-        run: npm publish --access public --provenance
+        run: npm publish --access public --provenance --ignore-scripts

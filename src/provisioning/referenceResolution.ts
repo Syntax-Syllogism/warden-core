@@ -1,6 +1,6 @@
 import type { Connection } from '@salesforce/core';
 import type { LabelBundle, LabelMap } from '../lifecycle/types.js';
-import { soqlIn } from '../shared/sfUtils.js';
+import { queryAllInChunks, soqlIn } from '../shared/soql.js';
 import type { ResolvedRefs } from './assignmentPlan.js';
 import { isSalesforceId, type CanonicalizedUser, type PersonaDefinition } from './planner.js';
 
@@ -75,20 +75,20 @@ const resolveByIdOrName = async ({
   );
   const names = [...idOrNameRefs].filter((ref) => !isSalesforceId(ref));
   if (ids.length > 0) {
-    const where = [`Id IN (${soqlIn(ids)})`, whereClause].filter(Boolean).join(' AND ');
-    const rows = (
-      await conn.query<Record<string, string | undefined>>(`SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`)
-    ).records;
+    const rows = await queryAllInChunks<Record<string, string | undefined>>(conn, ids, (chunk) => {
+      const where = [`Id IN (${soqlIn(chunk)})`, whereClause].filter(Boolean).join(' AND ');
+      return `SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`;
+    });
     for (const row of rows) {
       resolved.set(row.Id as string, row.Id as string);
       addReferenceLabel(labels, row, nameField, labelField, type);
     }
   }
   if (names.length > 0) {
-    const where = [`${nameField} IN (${soqlIn(names)})`, whereClause].filter(Boolean).join(' AND ');
-    const rows = (
-      await conn.query<Record<string, string | undefined>>(`SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`)
-    ).records;
+    const rows = await queryAllInChunks<Record<string, string | undefined>>(conn, names, (chunk) => {
+      const where = [`${nameField} IN (${soqlIn(chunk)})`, whereClause].filter(Boolean).join(' AND ');
+      return `SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`;
+    });
     for (const row of rows) {
       resolved.set(row[nameField] as string, row.Id as string);
       addReferenceLabel(labels, row, nameField, labelField, type);
@@ -100,6 +100,8 @@ const resolveByIdOrName = async ({
   return resolved;
 };
 
+const compareRoleIds = (left: string, right: string): number => (left === right ? 0 : left < right ? -1 : 1);
+
 const resolveByRoleRef = async (
   conn: Connection,
   refs: Set<string>,
@@ -107,35 +109,50 @@ const resolveByRoleRef = async (
   labels: LabelMap
 ): Promise<Map<string, string>> => {
   const resolved = new Map<string, string>();
+  const matchingIds = new Map<string, Set<string>>();
   const ids = [...refs].filter((ref) => isSalesforceId(ref) && ref.startsWith('00E'));
-  const names = [...refs].filter((ref) => !isSalesforceId(ref));
+  const names = new Set([...refs].filter((ref) => !isSalesforceId(ref)));
   if (ids.length > 0) {
-    const rows = (
-      await conn.query<Record<string, string | undefined>>(
-        `SELECT Id, DeveloperName, Name FROM UserRole WHERE Id IN (${soqlIn(ids)})`
-      )
-    ).records;
+    const rows = await queryAllInChunks<Record<string, string | undefined>>(
+      conn,
+      ids,
+      (chunk) => `SELECT Id, DeveloperName, Name FROM UserRole WHERE Id IN (${soqlIn(chunk)})`
+    );
     for (const row of rows) {
       resolved.set(row.Id as string, row.Id as string);
       addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');
     }
   }
-  if (names.length > 0) {
-    const rows = (
-      await conn.query<Record<string, string | undefined>>(
-        `SELECT Id, DeveloperName, Name FROM UserRole WHERE DeveloperName IN (${soqlIn(names)}) OR Name IN (${soqlIn(
-          names
-        )})`
-      )
-    ).records;
-    for (const row of rows) {
-      if (row.DeveloperName && names.includes(row.DeveloperName)) resolved.set(row.DeveloperName, row.Id as string);
-      if (row.Name && names.includes(row.Name)) resolved.set(row.Name, row.Id as string);
-      addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');
+  if (names.size > 0) {
+    const rows = await queryAllInChunks<{ Id: string; DeveloperName: string; Name: string }>(
+      conn,
+      [...names],
+      (chunk) => {
+        const inClause = soqlIn(chunk);
+        return `SELECT Id, DeveloperName, Name FROM UserRole WHERE DeveloperName IN (${inClause}) OR Name IN (${inClause})`;
+      }
+    );
+    rows.sort((left, right) => compareRoleIds(left.Id, right.Id));
+    for (const field of ['DeveloperName', 'Name'] as const) {
+      for (const row of rows) {
+        const ref = row[field];
+        if (!names.has(ref)) continue;
+        if (!resolved.has(ref)) resolved.set(ref, row.Id);
+        const matches = matchingIds.get(ref) ?? new Set<string>();
+        matches.add(row.Id);
+        matchingIds.set(ref, matches);
+      }
     }
+    for (const row of rows) addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');
   }
   for (const ref of refs) {
-    if (!resolved.has(ref)) warnings.push(provisioningMessage('warningReferenceMissing', ['UserRole', ref]));
+    const chosenId = resolved.get(ref);
+    const matches = matchingIds.get(ref);
+    if (!chosenId) warnings.push(provisioningMessage('warningReferenceMissing', ['UserRole', ref]));
+    else if (matches && matches.size > 1)
+      warnings.push(
+        provisioningMessage('warningReferenceAmbiguous', [ref, [...matches].sort(compareRoleIds).join(', '), chosenId])
+      );
   }
   return resolved;
 };

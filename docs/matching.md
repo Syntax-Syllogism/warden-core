@@ -24,9 +24,10 @@ username or usernames beginning with `<value>.` (the org/domain suffix form).
 Multiple fuzzy matches, including a user shared by multiple fuzzy bases, are
 duplicates. Empty or non-string values do not issue a lookup.
 
-Queries are split by both Salesforce `IN`-list size and query-text limits.
-SOQL values are escaped before querying. Matching does not mutate users or
-perform DML.
+Queries are split by an 18,000-character query-text budget; there is no separate
+value-count cap. Each query follows pagination, and SOQL values are escaped
+before querying (see [SOQL reads and DML batching](soql-dml.md)). Matching does
+not mutate users or perform DML.
 
 ## How callers use the result
 

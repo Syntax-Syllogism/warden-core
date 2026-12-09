@@ -1,5 +1,6 @@
 import type { Connection } from '@salesforce/core';
-import { esc, soqlIn } from '../shared/sfUtils.js';
+import { coerceToString } from '../shared/sfUtils.js';
+import { esc, escapeSoqlLike, queryAll, soqlIn } from '../shared/soql.js';
 
 const MATCH_QUERY_MAX_LENGTH = 18_000;
 
@@ -57,12 +58,11 @@ export const usableMatchValue = (value: unknown): string | null =>
 
 export const validateMatchField = (field: string, fieldMap: Map<string, UserFieldMeta>): UserFieldMeta => {
   const meta = fieldMap.get(field.toLowerCase());
-  if (!meta || !meta.filterable) throw new Error(`Invalid match field "${field}".`);
+  if (!meta?.filterable) throw new Error(`Invalid match field "${field}".`);
   return meta;
 };
 
-export const escapeSoqlLike = (value: string): string =>
-  value.replaceAll('\\', '\\\\\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_').replaceAll("'", "\\'");
+export { escapeSoqlLike } from '../shared/soql.js';
 
 const batchesByQueryLength = <T>(
   values: T[],
@@ -164,12 +164,7 @@ export const resolveExistingUsers = async (
       const chunks = batchesByQueryLength(values, (value) => `'${esc(value)}'`, prefix.length, 1);
       const rows = (
         await Promise.all(
-          chunks.map(
-            async (chunk) =>
-              (
-                await conn.query<ExistingUser & Record<string, unknown>>(`${prefix}${soqlIn(chunk)})`)
-              ).records
-          )
+          chunks.map((chunk) => queryAll<ExistingUser & Record<string, unknown>>(conn, `${prefix}${soqlIn(chunk)})`))
         )
       ).flat();
       const fieldMatches = new Map<string, ExistingUser>();
@@ -178,7 +173,7 @@ export const resolveExistingUsers = async (
       for (const request of fieldRequests) {
         const matches = distinctUsers(
           rows
-            .filter((row) => String(row[field] ?? '').toLowerCase() === request.value.toLowerCase())
+            .filter((row) => coerceToString(row[field] ?? '').toLowerCase() === request.value.toLowerCase())
             .map(toExistingUser)
         );
         addRequestMatches(exactMatchesByRequest, request, matches);
@@ -202,9 +197,7 @@ export const resolveExistingUsers = async (
     const chunks = batchesByQueryLength(bases, renderClause, prefix.length);
     const rows = (
       await Promise.all(
-        chunks.map(
-          async (chunk) => (await conn.query<ExistingUser>(`${prefix}${chunk.map(renderClause).join(' OR ')}`)).records
-        )
+        chunks.map((chunk) => queryAll<ExistingUser>(conn, `${prefix}${chunk.map(renderClause).join(' OR ')}`))
       )
     ).flat();
     const fieldMatches = new Map<string, ExistingUser>();

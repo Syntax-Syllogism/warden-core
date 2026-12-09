@@ -6,9 +6,9 @@ updates:
     directory: '/'
     schedule:
       interval: 'weekly'
-    # The test/lint toolchain is pinned to match the warden plugin so tests
-    # move between the repos unchanged; upgrade these majors deliberately,
-    # in both repos at once. @types/node tracks the `engines` floor (22).
+    # ESLint 10 and eslint-config-salesforce-typescript 7 are paired with
+    # apx-core. The plugins use the same rules through @salesforce/dev-scripts 15.
+    # Upgrade toolchain majors deliberately. @types/node tracks the engines floor (22).
     ignore:
       - dependency-name: 'mocha'
         update-types: ['version-update:semver-major']
@@ -23,6 +23,9 @@ updates:
       - dependency-name: 'eslint'
         update-types: ['version-update:semver-major']
       - dependency-name: 'eslint-config-salesforce-typescript'
+        update-types: ['version-update:semver-major']
+      # Revisit when the shared ESLint config and test tooling support TypeScript 7.
+      - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
       - dependency-name: 'prettier'
         update-types: ['version-update:semver-major']

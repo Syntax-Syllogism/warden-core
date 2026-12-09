@@ -149,6 +149,12 @@ const resolveExistingUser = (
   return { matchValue, existingUser: existing.existingByField.get(matchedBy)?.get(matchValue) };
 };
 
+const userActions = (existingUser: ExistingUser | undefined, dryRun: boolean): string[] => {
+  const actions = [existingUser ? (dryRun ? 'wouldUpdate' : 'updated') : dryRun ? 'wouldCreate' : 'created'];
+  if (existingUser?.IsActive !== true) actions.push(dryRun ? 'wouldActivate' : 'activated');
+  return actions;
+};
+
 export const buildUserPlans = (options: {
   validUsers: Array<{ user: CanonicalizedUser; order: number }>;
   refs: ResolvedRefs;
@@ -186,8 +192,7 @@ export const buildUserPlans = (options: {
       if (missing.length > 0) errors.push(message('errorMissingRequiredFields', [missing.join(', ')]));
     }
     ensureWritableFields(target, existingUser, fieldMap, errors);
-    const actions = [existingUser ? (dryRun ? 'wouldUpdate' : 'updated') : dryRun ? 'wouldCreate' : 'created'];
-    if (!existingUser || existingUser.IsActive !== true) actions.push(dryRun ? 'wouldActivate' : 'activated');
+    const actions = userActions(existingUser, dryRun);
     const relatedPlans = options.relatedPlansByOrder?.get(order);
     // A related planning failure (ambiguity, collision, unresolvable source) fails the user
     // before any DML, which is exactly what a non-empty `errors` list already means here.

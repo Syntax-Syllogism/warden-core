@@ -1,5 +1,5 @@
 import type { Connection } from '@salesforce/core';
-import { soqlIn } from '../shared/sfUtils.js';
+import { queryAllInChunks, soqlIn } from '../shared/soql.js';
 import type { UserPlan } from './provisionUserUseCase.js';
 
 export type UserLicenseUsage = {
@@ -41,13 +41,12 @@ export const calculateUserLicenseUsage = async (conn: Connection, plans: UserPla
   }
   if (requiredByProfile.size === 0) return [];
 
-  const profileRows = (
-    await conn.query<ProfileLicenseRecord>(
-      `SELECT Id, UserLicenseId, UserLicense.Name, UserLicense.MasterLabel FROM Profile WHERE Id IN (${soqlIn([
-        ...requiredByProfile.keys(),
-      ])})`
-    )
-  ).records;
+  const profileRows = await queryAllInChunks<ProfileLicenseRecord>(
+    conn,
+    [...requiredByProfile.keys()],
+    (chunk) =>
+      `SELECT Id, UserLicenseId, UserLicense.Name, UserLicense.MasterLabel FROM Profile WHERE Id IN (${soqlIn(chunk)})`
+  );
   const requiredByLicense = new Map<string, { required: number; profileLicenseName?: string }>();
   for (const profile of profileRows) {
     if (!profile.UserLicenseId) continue;
@@ -60,13 +59,14 @@ export const calculateUserLicenseUsage = async (conn: Connection, plans: UserPla
   }
   if (requiredByLicense.size === 0) return [];
 
-  const licenseRows = (
-    await conn.query<UserLicenseRecord>(
-      `SELECT Id, Name, MasterLabel, TotalLicenses, UsedLicenses, Status FROM UserLicense WHERE Id IN (${soqlIn([
-        ...requiredByLicense.keys(),
-      ])})`
-    )
-  ).records;
+  const licenseRows = await queryAllInChunks<UserLicenseRecord>(
+    conn,
+    [...requiredByLicense.keys()],
+    (chunk) =>
+      `SELECT Id, Name, MasterLabel, TotalLicenses, UsedLicenses, Status FROM UserLicense WHERE Id IN (${soqlIn(
+        chunk
+      )})`
+  );
   const licensesById = new Map(licenseRows.map((license) => [license.Id, license]));
 
   return [...requiredByLicense.entries()].map(([licenseId, requirement]) => {

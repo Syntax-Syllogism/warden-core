@@ -1,5 +1,6 @@
 import { validateMatchField } from '../matching/index.js';
 import type { UserFieldMeta } from '../matching/index.js';
+import { coerceToString } from '../shared/sfUtils.js';
 import { getCsvRowInfo, type CsvRowInfo } from '../shared/csv.js';
 import type { PersonaDefinition } from '../spec/personaDefinitions.js';
 import type { UserInput } from '../spec/usersDefinition.js';
@@ -91,7 +92,7 @@ export const isSalesforceId = (value: string): boolean =>
 export const normalizeMode = (value: unknown): AssignmentMode => {
   if (value === undefined) return 'additive';
   if (value === 'additive' || value === 'sync') return value;
-  throw new Error(`Invalid assignment mode "${String(value)}". Expected additive or sync.`);
+  throw new Error(`Invalid assignment mode "${coerceToString(value)}". Expected additive or sync.`);
 };
 
 export const buildFieldMap = (fields: UserFieldMeta[]): Map<string, UserFieldMeta> => {
@@ -143,7 +144,7 @@ const resolveUserMatchField = (
   if (rawMatch === undefined) return { validationErrors: [] };
   if (typeof rawMatch !== 'string') {
     return {
-      validationErrors: [buildValidationError('errorInvalidUserMatchField', [String(rawMatch)])],
+      validationErrors: [buildValidationError('errorInvalidUserMatchField', [coerceToString(rawMatch)])],
     };
   }
   try {
@@ -334,7 +335,7 @@ const extractUserRef = (
 ): string | undefined => {
   if (value === null || value === undefined) return undefined;
   if (typeof value !== 'string') {
-    errors.push(buildValidationError(invalidKey, [String(value)]));
+    errors.push(buildValidationError(invalidKey, [coerceToString(value)]));
     return undefined;
   }
   return value.trim() === '' ? undefined : value;
@@ -349,7 +350,9 @@ const resolveRelatedSelection = (
 ): string[] | undefined => {
   if (rawRelated === null || rawRelated === undefined) return undefined;
   if (!Array.isArray(rawRelated) || rawRelated.some((name) => typeof name !== 'string')) {
-    errors.push(buildValidationError('errorInvalidRelatedKey', [JSON.stringify(rawRelated) ?? String(rawRelated)]));
+    errors.push(
+      buildValidationError('errorInvalidRelatedKey', [JSON.stringify(rawRelated) ?? coerceToString(rawRelated)])
+    );
     return undefined;
   }
   const names = rawRelated as string[];

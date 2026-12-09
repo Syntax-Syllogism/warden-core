@@ -39,9 +39,10 @@ The planner needs the personas each user holds, plus the persona definitions.
   comparing the target value with the row's `match` field, falling back to the
   target's field when the row has none.
 - `personaSource: 'file'` requires a users definition. Without one, `plan()`
-  fails with `Persona source "file" requires --users-def so held personas are
-known.` A user-match target (`user`) with no users definition therefore
-  cannot run in persona mode.
+  throws a `LifecycleError` with code `errorPersonaSourceRequiresUsers` and the
+  message `Persona source "file" requires a users definition so held personas are known.`
+  A user-match target (`user`) with no users definition therefore cannot run in
+  persona mode.
 - Persona definitions come from `personasDoc` or `personasPath`. If neither is
   given, the users definition's personas are treated as empty, so every held
   persona name becomes an unresolved row.

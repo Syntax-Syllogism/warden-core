@@ -90,6 +90,9 @@ Errors are reported as `WardenError` instances (or area-specific subclasses).
 The `code` and the shape of `data` are part of the public API; the `message`
 text is not and may be reworded in any release. Provision user-row errors retain
 CSV source path and line prefixes in both previews and apply results.
+When cancellation stops a collection write between batches, the `cancelled`
+error includes `data.completedResults` with the ordered per-row results from
+the completed batches of that write.
 Context lookup failures and conflicting before links are per-user errors.
 Structurally empty linking field names fail with `schema-invalid`;
 whitespace-only names fail runtime catalog validation with

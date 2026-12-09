@@ -1,9 +1,10 @@
 import type { UserFieldMeta } from '../provisioning/planner.js';
+import { coerceToString } from '../shared/sfUtils.js';
 import { parseRelatedCatalog } from '../spec/parse.js';
+import { provisioningMessage } from '../provisioning/messages.js';
 import { isSourceExpr, parseSource } from './sources.js';
 import type { RelatedCatalog, RelatedMessage, RelationshipDef, RelationshipMode, SourceExpr } from './types.js';
 import { RelatedRecordsError } from './errors.js';
-import { relatedRecordsMessage } from './messages.js';
 
 /** Not writable through the Account API; catalogs that try get a dedicated error. */
 const UNWRITABLE_FIELDS = new Set(['personcontactid']);
@@ -87,7 +88,7 @@ const assertValidRecordType = (
 const assertValidMode = (raw: unknown, name: string, message: RelatedMessage): RelationshipMode => {
   if (raw === undefined || raw === null) return 'setIfEmpty';
   if (!RELATIONSHIP_MODES.includes(raw as RelationshipMode)) {
-    fail(message, 'errorRelationshipInvalidMode', [name, String(raw)]);
+    fail(message, 'errorRelationshipInvalidMode', [name, coerceToString(raw)]);
   }
   return raw as RelationshipMode;
 };
@@ -135,7 +136,7 @@ const assertValidRelationship = (
 export const assertValidRelatedCatalog = (
   doc: Record<string, unknown>,
   userFieldMap: Map<string, UserFieldMeta>,
-  message: RelatedMessage = relatedRecordsMessage
+  message: RelatedMessage = provisioningMessage
 ): RelatedCatalog => {
   const parsed = parseRelatedCatalog(doc);
   const relationships: Record<string, RelationshipDef> = {};

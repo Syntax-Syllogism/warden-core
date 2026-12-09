@@ -31,7 +31,7 @@ const setupEntityDefinitions: Record<string, SetupEntityDefinition> = {
 
 const describeObject = async (conn: Connection, sobjectType: string): Promise<SObjectDescribe> => {
   try {
-    return (await conn.describe(sobjectType)) as SObjectDescribe;
+    return await conn.describe(sobjectType);
   } catch (error) {
     throw new UserAccessError('errorObjectNotFound', [sobjectType], error);
   }

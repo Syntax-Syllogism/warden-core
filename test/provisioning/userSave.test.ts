@@ -1,6 +1,11 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { applySavedPlan, planDryRunResult } from '../../src/provisioning/userSave.js';
+import {
+  applySavedPlan,
+  executeBulkUserSaves,
+  loadFrozenLoginIdsByUser,
+  planDryRunResult,
+} from '../../src/provisioning/userSave.js';
 import type { ResolvedRefs } from '../../src/provisioning/assignmentPlan.js';
 import type { UserPlan } from '../../src/provisioning/userPlan.js';
 
@@ -28,6 +33,47 @@ const makePlan = (persona: UserPlan['effectivePersona'] = { permissionSets: ['Pe
 });
 
 describe('provisioning userSave', () => {
+  it('loads unique users in 100-ID batches and keeps only frozen logins', async () => {
+    const ids = Array.from({ length: 101 }, (_, index) => `user${index}`);
+    const query = sinon.stub();
+    query.onFirstCall().resolves({
+      records: [
+        { Id: 'frozen', UserId: ids[0], IsFrozen: true },
+        { Id: 'active', UserId: ids[0], IsFrozen: false },
+      ],
+    });
+    query.onSecondCall().resolves({ records: [{ Id: 'last', UserId: ids[100], IsFrozen: true }] });
+
+    const frozen = await loadFrozenLoginIdsByUser({ query } as never, [...ids, ids[0], undefined]);
+
+    expect(query.callCount).to.equal(2);
+    expect(query.firstCall.args[0]).to.contain("FROM UserLogin WHERE UserId IN ('user0','user1'");
+    expect(query.secondCall.args[0]).to.contain("FROM UserLogin WHERE UserId IN ('user100')");
+    expect([...frozen]).to.deep.equal([
+      ['user0', ['frozen']],
+      ['user100', ['last']],
+    ]);
+  });
+
+  it('creates 250 users in two requests and associates each save with its plan', async () => {
+    const plans = Array.from({ length: 250 }, (_, order) => ({
+      ...makePlan(),
+      order,
+      target: { LastName: `User ${order}` },
+    }));
+    const create = sinon.spy(async (rows: Array<{ LastName: string }>) =>
+      rows.map(({ LastName }) => ({ id: LastName, success: true, errors: [] }))
+    );
+    const conn = { sobject: sinon.stub().withArgs('User').returns({ create }) } as never;
+
+    const outcomes = await executeBulkUserSaves(conn, plans);
+
+    expect(create.args.map(([rows]) => rows.length)).to.deep.equal([200, 50]);
+    expect(outcomes).to.deep.equal(
+      plans.map((plan) => ({ plan, id: plan.target.LastName, success: true, errors: [] }))
+    );
+  });
+
   it('plans assignment actions during a dry run without DML', async () => {
     const query = sinon.stub().resolves({ records: [] });
     const conn = { query, sobject: sinon.stub() } as never;

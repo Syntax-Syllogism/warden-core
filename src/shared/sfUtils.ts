@@ -6,6 +6,9 @@ export type SaveResult = { success: boolean; id?: string; errors: SaveError[] };
 
 export const asArray = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
+/** Preserve JavaScript string coercion for dynamically typed fields and inputs. */
+export const coerceToString = (value: unknown): string => String(value);
+
 export const readJson = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8')) as unknown;
 
 export const readJsonOrThrow = async (
@@ -32,8 +35,7 @@ export const pushErrors = (errors: string[], saveResults: SaveResult | SaveResul
   }
 };
 
-export const esc = (value: string): string => value.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
-export const soqlIn = (values: string[]): string => values.map((value) => `'${esc(value)}'`).join(',');
+export { esc, soqlIn } from './soql.js';
 
 export const batch = <T>(items: T[], size: number): T[][] =>
   items.reduce<T[][]>((groups, item, index) => {

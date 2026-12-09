@@ -66,15 +66,7 @@ type StripCategory<Row extends StripCategoryRow> = {
   dryRunKey: string;
   actionKey: DeleteStripStep['actionKey'];
   toItem: (row: Row) => LabelBundle | undefined;
-  rowId: (row: Row) => string;
 };
-
-type ErasedStripCategory = StripCategory<StripCategoryRow>;
-
-// The definition is checked against its concrete row type before it is used by
-// the uniform planner. `select` always supplies the matching row type.
-const defineCategory = <Row extends StripCategoryRow>(category: StripCategory<Row>): ErasedStripCategory =>
-  category as unknown as ErasedStripCategory;
 
 const isFlagSet = (flags: StripFlags, key: string): boolean => flags[key] === true;
 
@@ -92,60 +84,6 @@ const addAction = (
 const addSkipped = (result: LifecycleUserResult, key: string, count?: number, items?: LabelBundle[]): void => {
   if (count && count > 0) result.skipped.push(makeNotice(key, count, items));
 };
-
-export const STRIP_CATEGORIES = [
-  defineCategory({
-    select: (state) =>
-      state.psa.filter((row) => row.PermissionSetGroupId == null && row.PermissionSet?.IsOwnedByProfile !== true),
-    sobject: 'PermissionSetAssignment',
-    skipFlag: 'keep-permsets',
-    skipKey: 'skippedPermissionSets',
-    dryRunKey: 'wouldRemovePermissionSet',
-    actionKey: 'removedPermissionSet',
-    toItem: permissionSetAssignmentLabel,
-    rowId: (row) => row.Id,
-  }),
-  defineCategory({
-    select: (state) => state.psa.filter((row) => row.PermissionSetGroupId != null),
-    sobject: 'PermissionSetAssignment',
-    skipFlag: 'keep-permset-groups',
-    skipKey: 'skippedPermissionSetGroups',
-    dryRunKey: 'wouldRemovePermissionSetGroup',
-    actionKey: 'removedPermissionSetGroup',
-    toItem: permissionSetAssignmentLabel,
-    rowId: (row) => row.Id,
-  }),
-  defineCategory({
-    select: (state) => state.group.filter((row) => row.Group?.Type === 'Regular'),
-    sobject: 'GroupMember',
-    skipFlag: 'keep-public-groups',
-    skipKey: 'skippedPublicGroups',
-    dryRunKey: 'wouldRemovePublicGroupMember',
-    actionKey: 'removedPublicGroupMember',
-    toItem: groupMemberLabel,
-    rowId: (row) => row.Id,
-  }),
-  defineCategory({
-    select: (state) => state.group.filter((row) => row.Group?.Type === 'Queue'),
-    sobject: 'GroupMember',
-    skipFlag: 'keep-queues',
-    skipKey: 'skippedQueues',
-    dryRunKey: 'wouldRemoveQueueMember',
-    actionKey: 'removedQueueMember',
-    toItem: groupMemberLabel,
-    rowId: (row) => row.Id,
-  }),
-  defineCategory({
-    select: (state) => state.psl,
-    sobject: 'PermissionSetLicenseAssign',
-    skipFlag: 'keep-licenses',
-    skipKey: 'skippedPermissionSetLicenses',
-    dryRunKey: 'wouldRemovePermissionSetLicense',
-    actionKey: 'removedPermissionSetLicense',
-    toItem: permissionSetLicenseLabel,
-    rowId: (row) => row.Id,
-  }),
-] as const;
 
 export const planFreezeState = (
   result: LifecycleUserResult,
@@ -174,11 +112,11 @@ export const planFreezeState = (
 
 const planCategory = <Row extends StripCategoryRow>(
   result: LifecycleUserResult,
-  rows: Row[],
+  state: TargetAssignmentRows,
   category: StripCategory<Row>,
   flags: StripFlags
 ): StripStep[] => {
-  const mappedRows = rows.flatMap((row) => {
+  const mappedRows = category.select(state).flatMap((row) => {
     const item = category.toItem(row);
     return item ? [{ row, item }] : [];
   });
@@ -207,12 +145,66 @@ const planCategory = <Row extends StripCategoryRow>(
     {
       kind: 'delete',
       sobject: category.sobject,
-      ids: mappedRows.map(({ row }) => category.rowId(row)),
+      ids: mappedRows.map(({ row }) => row.Id),
       actionKey: category.actionKey,
       items: mappedRows.map(({ item }) => item),
     },
   ];
 };
+
+const createCategoryPlanner =
+  <Row extends StripCategoryRow>(category: StripCategory<Row>) =>
+  (result: LifecycleUserResult, state: TargetAssignmentRows, flags: StripFlags): StripStep[] =>
+    planCategory(result, state, category, flags);
+
+const categoryPlanners = [
+  createCategoryPlanner({
+    select: (state) =>
+      state.psa.filter((row) => row.PermissionSetGroupId == null && row.PermissionSet?.IsOwnedByProfile !== true),
+    sobject: 'PermissionSetAssignment',
+    skipFlag: 'keep-permsets',
+    skipKey: 'skippedPermissionSets',
+    dryRunKey: 'wouldRemovePermissionSet',
+    actionKey: 'removedPermissionSet',
+    toItem: permissionSetAssignmentLabel,
+  }),
+  createCategoryPlanner({
+    select: (state) => state.psa.filter((row) => row.PermissionSetGroupId != null),
+    sobject: 'PermissionSetAssignment',
+    skipFlag: 'keep-permset-groups',
+    skipKey: 'skippedPermissionSetGroups',
+    dryRunKey: 'wouldRemovePermissionSetGroup',
+    actionKey: 'removedPermissionSetGroup',
+    toItem: permissionSetAssignmentLabel,
+  }),
+  createCategoryPlanner({
+    select: (state) => state.group.filter((row) => row.Group?.Type === 'Regular'),
+    sobject: 'GroupMember',
+    skipFlag: 'keep-public-groups',
+    skipKey: 'skippedPublicGroups',
+    dryRunKey: 'wouldRemovePublicGroupMember',
+    actionKey: 'removedPublicGroupMember',
+    toItem: groupMemberLabel,
+  }),
+  createCategoryPlanner({
+    select: (state) => state.group.filter((row) => row.Group?.Type === 'Queue'),
+    sobject: 'GroupMember',
+    skipFlag: 'keep-queues',
+    skipKey: 'skippedQueues',
+    dryRunKey: 'wouldRemoveQueueMember',
+    actionKey: 'removedQueueMember',
+    toItem: groupMemberLabel,
+  }),
+  createCategoryPlanner({
+    select: (state) => state.psl,
+    sobject: 'PermissionSetLicenseAssign',
+    skipFlag: 'keep-licenses',
+    skipKey: 'skippedPermissionSetLicenses',
+    dryRunKey: 'wouldRemovePermissionSetLicense',
+    actionKey: 'removedPermissionSetLicense',
+    toItem: permissionSetLicenseLabel,
+  }),
+] as const;
 
 export const planDeactivateState = (
   result: LifecycleUserResult,
@@ -253,7 +245,7 @@ export const buildTargetState = (options: {
 
   const steps = [
     ...planFreezeState(result, loginRows[0], flags, message),
-    ...STRIP_CATEGORIES.flatMap((category) => planCategory(result, category.select(rows), category, flags)),
+    ...categoryPlanners.flatMap((plan) => plan(result, rows, flags)),
     ...planDeactivateState(result, target, flags),
   ];
 

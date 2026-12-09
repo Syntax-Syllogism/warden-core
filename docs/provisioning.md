@@ -36,6 +36,12 @@ eligibility, deletion order, and result reporting. Related-record failures do
 not roll back an already-saved User; they are attached to that user's result.
 Results are restored to input order even though work is batched concurrently.
 
+Frozen UserLogin state is read in batches of 100 user ids rather than once per
+user. The dry-run pass loads it once before planning, which produces the
+`wouldUnfreeze` action. Apply loads it once after User saves and before the
+per-user post-save stage that unfreezes those logins. `ProvisionUserUseCase.execute`
+follows the same pattern for its dry-run and live paths.
+
 ## User and persona documents
 
 The structural JSON contracts, in-memory parser API, schema-version behavior,
@@ -102,10 +108,14 @@ so its live summary does not include planned license shortfalls.
 ## Warnings and errors
 
 Missing Salesforce references and license shortfalls are warnings on the
-planning result. The front end decides how to handle them before calling
-`provision.apply()`. Expected failures are `ProvisioningError` or
-`DefinitionError`, and consumers should use their stable codes rather than
-match message text.
+planning result. A `role` reference matches a UserRole `DeveloperName` first,
+and falls back to `Name` only when no `DeveloperName` matches. If a reference
+still matches more than one role Id, the warning lists every candidate Id and
+the chosen one. The chosen Id is the `DeveloperName` match, or the lowest
+candidate Id when only `Name` matches. The front end decides how to handle these
+warnings before calling `provision.apply()`. Expected failures are
+`ProvisioningError` or `DefinitionError`, and consumers should use their stable
+codes rather than match message text.
 
 `renderProvisionCsv` emits one row per action, related-record result, or error.
 `renderProvisionHuman(result, personaSourceLabel?, lookup?)` renders a plan

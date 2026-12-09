@@ -113,26 +113,26 @@ export const resolveDefinitions = async (
   fieldMap: Map<string, UserFieldMeta>,
   message: DefinitionMessages = defaultDefinitionMessages
 ): Promise<ProvisionDefinitionDocuments> => {
-  const usersDoc = source.usersDoc
-    ? source.usersDoc
-    : source.usersPath
-    ? await readUsersDefinition(
-        source.usersPath,
-        {
-          inputFormat: source.inputFormat,
-          csvListDelimiter: source.csvListDelimiter,
-          fieldMap,
-        },
-        message.invalidJson
-      )
-    : undefined;
+  const usersDoc =
+    source.usersDoc ??
+    (source.usersPath
+      ? await readUsersDefinition(
+          source.usersPath,
+          {
+            inputFormat: source.inputFormat,
+            csvListDelimiter: source.csvListDelimiter,
+            fieldMap,
+          },
+          message.invalidJson
+        )
+      : undefined);
   if (!usersDoc) throw new DefinitionError('errorInvalidJson', message.invalidJson('users-def', 'missing path'));
 
-  const personasDoc = source.personasDoc
-    ? source.personasDoc
-    : source.personasPath
-    ? parsePersonaDefinitions(await readDefinitionJson(source.personasPath, message.invalidJson))
-    : { personas: {} };
+  const personasDoc =
+    source.personasDoc ??
+    (source.personasPath
+      ? parsePersonaDefinitions(await readDefinitionJson(source.personasPath, message.invalidJson))
+      : { personas: {} });
   const relatedDoc =
     source.relatedDoc ??
     (source.relatedPath

@@ -1,7 +1,9 @@
 import { Connection } from '@salesforce/core';
 import { loadAssignmentState } from '../lifecycle/assignmentState.js';
 import { toDryRunResults, toUnappliedResults } from '../relatedRecords/apply.js';
-import { asArray, esc, formatSaveError, pushErrors, type SaveResult } from '../shared/sfUtils.js';
+import { chunkedDml } from '../shared/dml.js';
+import { formatSaveError, pushErrors, type SaveResult } from '../shared/sfUtils.js';
+import { esc, queryAll } from '../shared/soql.js';
 import {
   computeAssignmentDeltaFromState,
   hasAssignmentIntent,
@@ -44,52 +46,46 @@ const performAssignmentDml = async (
   errors: string[],
   beforeWrite: () => void = (): void => undefined
 ): Promise<void> => {
-  const runDml = async (
-    values: string[],
+  const runDml = async <T>(
+    rows: T[],
     action: string,
-    op: () => Promise<SaveResult | SaveResult[]>
+    write: (chunk: T[], options: { allOrNone: false }) => Promise<SaveResult | SaveResult[]>
   ): Promise<void> => {
-    if (values.length === 0) return;
-    beforeWrite();
-    const saveResults = asArray(await op());
+    const saveResults = await chunkedDml(rows, write, beforeWrite);
     if (saveResults.some((saveResult) => saveResult.success)) actions.push(action);
     pushErrors(errors, saveResults);
   };
-  await runDml(dmlPlan.permissionSets.adds, 'assignedPermissionSet', () =>
-    conn.sobject('PermissionSetAssignment').create(
-      dmlPlan.permissionSets.adds.map((id) => ({ AssigneeId: userId, PermissionSetId: id })),
-      { allOrNone: false }
-    )
+  await runDml(
+    dmlPlan.permissionSets.adds.map((id) => ({ AssigneeId: userId, PermissionSetId: id })),
+    'assignedPermissionSet',
+    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options)
   );
-  await runDml(dmlPlan.permissionSets.removes, 'removedPermissionSet', () =>
-    conn.sobject('PermissionSetAssignment').delete(dmlPlan.permissionSets.removes, { allOrNone: false })
+  await runDml(dmlPlan.permissionSets.removes, 'removedPermissionSet', (chunk, options) =>
+    conn.sobject('PermissionSetAssignment').delete(chunk, options)
   );
-  await runDml(dmlPlan.permissionSetGroups.adds, 'assignedPermissionSetGroup', () =>
-    conn.sobject('PermissionSetAssignment').create(
-      dmlPlan.permissionSetGroups.adds.map((id) => ({ AssigneeId: userId, PermissionSetGroupId: id })),
-      { allOrNone: false }
-    )
+  await runDml(
+    dmlPlan.permissionSetGroups.adds.map((id) => ({ AssigneeId: userId, PermissionSetGroupId: id })),
+    'assignedPermissionSetGroup',
+    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options)
   );
-  await runDml(dmlPlan.permissionSetGroups.removes, 'removedPermissionSetGroup', () =>
-    conn.sobject('PermissionSetAssignment').delete(dmlPlan.permissionSetGroups.removes, { allOrNone: false })
+  await runDml(dmlPlan.permissionSetGroups.removes, 'removedPermissionSetGroup', (chunk, options) =>
+    conn.sobject('PermissionSetAssignment').delete(chunk, options)
   );
-  await runDml(dmlPlan.publicGroups.adds, 'addedPublicGroupMember', () =>
-    conn.sobject('GroupMember').create(
-      dmlPlan.publicGroups.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
-      { allOrNone: false }
-    )
+  await runDml(
+    dmlPlan.publicGroups.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
+    'addedPublicGroupMember',
+    (chunk, options) => conn.sobject('GroupMember').create(chunk, options)
   );
-  await runDml(dmlPlan.publicGroups.removes, 'removedPublicGroupMember', () =>
-    conn.sobject('GroupMember').delete(dmlPlan.publicGroups.removes, { allOrNone: false })
+  await runDml(dmlPlan.publicGroups.removes, 'removedPublicGroupMember', (chunk, options) =>
+    conn.sobject('GroupMember').delete(chunk, options)
   );
-  await runDml(dmlPlan.queues.adds, 'addedQueueMember', () =>
-    conn.sobject('GroupMember').create(
-      dmlPlan.queues.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
-      { allOrNone: false }
-    )
+  await runDml(
+    dmlPlan.queues.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
+    'addedQueueMember',
+    (chunk, options) => conn.sobject('GroupMember').create(chunk, options)
   );
-  await runDml(dmlPlan.queues.removes, 'removedQueueMember', () =>
-    conn.sobject('GroupMember').delete(dmlPlan.queues.removes, { allOrNone: false })
+  await runDml(dmlPlan.queues.removes, 'removedQueueMember', (chunk, options) =>
+    conn.sobject('GroupMember').delete(chunk, options)
   );
 };
 
@@ -134,12 +130,10 @@ export const executeBulkUserSaves = async (
   const outcomes: UserSaveOutcome[] = [];
 
   if (createPlans.length > 0) {
-    beforeStage();
-    const createResults = asArray(
-      await conn.sobject('User').create(
-        createPlans.map((plan) => plan.target),
-        { allOrNone: false }
-      )
+    const createResults = await chunkedDml(
+      createPlans.map((plan) => plan.target),
+      (chunk, options) => conn.sobject('User').create(chunk, options),
+      beforeStage
     );
     outcomes.push(
       ...createPlans.map((plan, idx) => ({
@@ -152,12 +146,10 @@ export const executeBulkUserSaves = async (
   }
 
   if (updatePlans.length > 0) {
-    beforeStage();
-    const updateResults = asArray(
-      await conn.sobject('User').update(
-        updatePlans.map((plan) => ({ ...plan.target, Id: plan.existing.Id })),
-        { allOrNone: false }
-      )
+    const updateResults = await chunkedDml(
+      updatePlans.map((plan) => ({ ...plan.target, Id: plan.existing.Id })),
+      (chunk, options) => conn.sobject('User').update(chunk, options),
+      beforeStage
     );
     outcomes.push(
       ...updatePlans.map((plan, idx) => ({
@@ -185,19 +177,41 @@ export const markRelatedUnapplied = (plan: UserPlan): UserPlan => {
 
 export const queryFrozenLoginIds = async (conn: Connection, userId: string): Promise<string[]> =>
   (
-    await conn.query<{ Id: string }>(`SELECT Id FROM UserLogin WHERE UserId = '${esc(userId)}' AND IsFrozen = true`)
-  ).records.map((row) => row.Id);
+    await queryAll<{ Id: string }>(conn, `SELECT Id FROM UserLogin WHERE UserId = '${esc(userId)}' AND IsFrozen = true`)
+  ).map((row) => row.Id);
+
+export const loadFrozenLoginIdsByUser = async (
+  conn: Connection,
+  userIds: Array<string | undefined>
+): Promise<Map<string, string[]>> => {
+  const ids = [...new Set(userIds.filter((id) => id !== undefined))];
+  const { userLoginByUserId } = await loadAssignmentState(conn, ids, { userLogin: true });
+  const frozenLoginIdsByUser = new Map<string, string[]>();
+  for (const [userId, logins] of userLoginByUserId) {
+    const frozenIds = logins.filter((login) => login.IsFrozen === true).map((login) => login.Id);
+    if (frozenIds.length > 0) frozenLoginIdsByUser.set(userId, frozenIds);
+  }
+  return frozenLoginIdsByUser;
+};
+
+const getFrozenLoginIds = async (
+  conn: Connection,
+  userId: string,
+  frozenLoginIdsByUser?: Map<string, string[]>
+): Promise<string[]> =>
+  frozenLoginIdsByUser ? frozenLoginIdsByUser.get(userId) ?? [] : queryFrozenLoginIds(conn, userId);
 
 export const planDryRunResult = async (options: {
   conn: Connection;
   plan: UserPlan;
   refs: ResolvedRefs;
+  frozenLoginIdsByUser?: Map<string, string[]>;
 }): Promise<OrderedUserResult> => {
-  const { conn, plan, refs } = options;
+  const { conn, plan, refs, frozenLoginIdsByUser } = options;
   if (plan.relatedPlans) plan.relatedResults = toDryRunResults(plan.relatedPlans);
   if (plan.errors.length > 0) return toUserResult(plan, 'failed', { includeExistingId: false });
   const dryRunId = plan.existing?.Id ?? DRY_RUN_CREATE_ID;
-  if (plan.existing && (await queryFrozenLoginIds(conn, plan.existing.Id)).length > 0)
+  if (plan.existing && (await getFrozenLoginIds(conn, plan.existing.Id, frozenLoginIdsByUser)).length > 0)
     plan.actions.push('wouldUnfreeze');
   await applyAssignments(conn, dryRunId, plan.effectivePersona, refs, true, plan.actions, plan.errors);
   return toUserResult(plan, 'planned');
@@ -207,19 +221,28 @@ export const applySavedPlan = async (options: {
   conn: Connection;
   outcome: UserSaveOutcome;
   refs: ResolvedRefs;
+  frozenLoginIdsByUser?: Map<string, string[]>;
   message?: (key: string, args?: string[]) => string;
   beforeWrite?: () => void;
 }): Promise<OrderedUserResult> => {
-  const { conn, outcome, refs, message = provisioningMessage, beforeWrite = (): void => undefined } = options;
+  const { conn, outcome, refs, frozenLoginIdsByUser, message = provisioningMessage, beforeWrite } = options;
   const { plan, id } = outcome;
   if (!id) return toUserResult(plan, 'failed', { includeExistingId: false, errors: [message('errorMissingSaveId')] });
-  const frozenIds = await queryFrozenLoginIds(conn, id);
+  const frozenIds = await getFrozenLoginIds(conn, id, frozenLoginIdsByUser);
   if (frozenIds.length > 0) {
-    beforeWrite();
-    const unfreezeResult = await conn.sobject('UserLogin').update(
+    const unfreezeResult = await chunkedDml(
       frozenIds.map((loginId) => ({ Id: loginId, IsFrozen: false })),
-      { allOrNone: false }
+      (chunk, dmlOptions) => conn.sobject('UserLogin').update(chunk, dmlOptions),
+      beforeWrite
     );
+    if (frozenLoginIdsByUser) {
+      // Another plan row can target the same user. Keep only the logins still needing an update.
+      const unfrozenIds = new Set(frozenIds.filter((_, index) => unfreezeResult[index]?.success === true));
+      frozenLoginIdsByUser.set(
+        id,
+        (frozenLoginIdsByUser.get(id) ?? []).filter((loginId) => !unfrozenIds.has(loginId))
+      );
+    }
     const unfreezeErrors: string[] = [];
     pushErrors(unfreezeErrors, unfreezeResult);
     if (unfreezeErrors.length > 0) plan.errors.push(...unfreezeErrors);

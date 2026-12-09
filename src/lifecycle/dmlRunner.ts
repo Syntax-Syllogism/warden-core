@@ -1,5 +1,6 @@
 import type { Connection } from '@salesforce/core';
-import { asArray, pushErrors, type SaveResult } from '../shared/sfUtils.js';
+import { chunkedDml } from '../shared/dml.js';
+import { pushErrors, type SaveResult } from '../shared/sfUtils.js';
 import { makeNotice } from './output.js';
 import type { LabelBundle, LifecycleUserResult } from './types.js';
 
@@ -38,11 +39,16 @@ export const runAssignmentCreates = async (options: {
   sobject: AssignmentSObject;
   rows: Array<Record<string, string>>;
   actionKey: string;
+  beforeWrite?: () => void;
   items: LabelBundle[];
 }): Promise<void> => {
-  const { conn, result, sobject, rows, actionKey, items } = options;
+  const { conn, result, sobject, rows, actionKey, items, beforeWrite } = options;
   if (rows.length === 0) return;
-  const saveResults = asArray(await conn.sobject(sobject).create(rows, { allOrNone: false }));
+  const saveResults = await chunkedDml(
+    rows,
+    (chunk, dmlOptions) => conn.sobject(sobject).create(chunk, dmlOptions),
+    beforeWrite
+  );
   recordAssignmentResults(result, saveResults, items, actionKey);
 };
 
@@ -52,11 +58,16 @@ export const runAssignmentDeletes = async (options: {
   sobject: AssignmentSObject;
   ids: string[];
   actionKey: string;
+  beforeWrite?: () => void;
   items: LabelBundle[];
 }): Promise<void> => {
-  const { conn, result, sobject, ids, actionKey, items } = options;
+  const { conn, result, sobject, ids, actionKey, items, beforeWrite } = options;
   if (ids.length === 0) return;
-  const saveResults = asArray(await conn.sobject(sobject).delete(ids, { allOrNone: false }));
+  const saveResults = await chunkedDml(
+    ids,
+    (chunk, dmlOptions) => conn.sobject(sobject).delete(chunk, dmlOptions),
+    beforeWrite
+  );
   recordAssignmentResults(result, saveResults, items, actionKey);
 };
 
@@ -66,10 +77,14 @@ export const runRecordUpdate = async (options: {
   sobject: 'User' | 'UserLogin';
   rows: Array<{ Id: string } & Record<string, unknown>>;
   actionKey: string;
+  beforeWrite?: () => void;
 }): Promise<void> => {
-  const { conn, result, sobject, rows, actionKey } = options;
-  if (rows.length === 0) return;
-  const saveResults = asArray(await conn.sobject(sobject).update(rows, { allOrNone: false }));
+  const { conn, result, sobject, rows, actionKey, beforeWrite } = options;
+  const saveResults = await chunkedDml(
+    rows,
+    (chunk, dmlOptions) => conn.sobject(sobject).update(chunk, dmlOptions),
+    beforeWrite
+  );
   if (saveResults.some((saveResult) => saveResult.success)) markSuccess(result, actionKey);
   if (saveResults.some((saveResult) => !saveResult.success)) {
     result.status = 'failed';

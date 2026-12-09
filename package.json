@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden-core",
   "description": "Shared Warden engine: the user-lifecycle library behind the warden CLI and VS Code extension (and a possible future SFDX package).",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "author": "Jake Richter <j.p.richter@gmail.com>",
   "license": "MIT",
   "homepage": "https://github.com/Syntax-Syllogism/warden-core#readme",
@@ -49,7 +49,7 @@
     "schemas:check": "npm run build && git diff --exit-code -- schemas/",
     "typecheck": "tsc -p . --noEmit && tsc -p test --noEmit",
     "test:only": "TS_NODE_PROJECT=test/tsconfig.json mocha \"test/**/*.test.ts\"",
-    "test": "npm run typecheck && npm run lint && npm run format:check && c8 npm run test:only",
+    "test": "npm run typecheck && npm run lint && npm run format:check && c8 npm run test:only && node scripts/check-coverage-dirs.mjs",
     "pack:check": "node scripts/check-pack.mjs",
     "prepack": "npm run clean && npm run build",
     "prepare": "husky"
@@ -61,7 +61,7 @@
   "devDependencies": {
     "@commitlint/cli": "^21.2.3",
     "@commitlint/config-conventional": "^21.2.4",
-    "@salesforce/dev-config": "^4.1.0",
+    "@salesforce/dev-config": "^4.3.3",
     "@salesforce/prettier-config": "^0.0.5",
     "@types/chai": "^4.3.14",
     "@types/mocha": "^10.0.6",
@@ -70,8 +70,8 @@
     "ajv": "^8.18.0",
     "c8": "^11.0.0",
     "chai": "^4.3.10",
-    "eslint": "^8.57.0",
-    "eslint-config-salesforce-typescript": "^3.3.0",
+    "eslint": "^10",
+    "eslint-config-salesforce-typescript": "^7",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.0",
     "markdownlint-cli2": "^0.24.0",
@@ -79,17 +79,17 @@
     "prettier": "^2.8.8",
     "sinon": "^10.0.0",
     "ts-node": "^10.9.2",
-    "typescript": "^5.4.5"
+    "typescript": "^6"
   },
   "overrides": {
     "katex": "^0.18.2",
-    "minimatch@^9": "^11.0.1",
-    "minimatch@^10": "^11.0.1",
     "mocha": {
-      "glob": "^14.0.2"
+      "glob": "^14.0.2",
+      "minimatch": "^11.0.12"
     },
     "test-exclude": {
-      "glob": "^14.0.2"
+      "glob": "^14.0.2",
+      "minimatch": "^11.0.12"
     }
   }
 }

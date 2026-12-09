@@ -4,7 +4,13 @@ import { getResolver } from './access/resolvers/index.js';
 import { resolveReverseAccess } from './access/reverse.js';
 import type { UserAccessResult, ValidatedAccessTarget } from './access/types.js';
 import { describeUserFields, type SobjectDescribeCache } from './shared/userFields.js';
-import { parseUserFlag, resolveTargetField, resolveTargets, extractDefTargets } from './lifecycle/targeting.js';
+import {
+  buildTargetRequests,
+  parseUserFlag,
+  resolveTargetField,
+  resolveTargets,
+  extractDefTargets,
+} from './lifecycle/targeting.js';
 import { lifecycleMessage } from './lifecycle/messages.js';
 import { LifecycleError } from './lifecycle/errors.js';
 import { failedResult, makeNotice, resolvedTargetResult, summarizeLifecycle } from './lifecycle/output.js';
@@ -75,8 +81,9 @@ import { calculateUserLicenseUsage, type UserLicenseUsage } from './provisioning
 import {
   applySavedPlan,
   executeBulkUserSaves,
-  planDryRunResult,
+  loadFrozenLoginIdsByUser,
   markRelatedUnapplied,
+  planDryRunResult,
 } from './provisioning/userSave.js';
 import { runRelatedPreflight, emptyPreflightResult, type RelatedPreflightResult } from './relatedRecords/preflight.js';
 import { cleanupProvisionFailures, publicRelatedResults } from './relatedRecords/cleanup.js';
@@ -87,7 +94,9 @@ import type { RelatedRecordPlan } from './relatedRecords/types.js';
 import { deriveMyDomain } from './provisioning/planner.js';
 import { provisioningMessage } from './provisioning/messages.js';
 import { summarize, toUserResult } from './provisioning/userPlan.js';
-import { soqlIn } from './shared/sfUtils.js';
+import { coerceToString } from './shared/sfUtils.js';
+import { queryAllInChunks, soqlIn } from './shared/soql.js';
+import { chunkedDml } from './shared/dml.js';
 import type { RevocationPlanRow } from './spec/conformanceFixture.js';
 
 type JsonRecord = Record<string, unknown>;
@@ -112,20 +121,7 @@ const runRead = async <R>(ctx: UseCaseContext | undefined, work: () => Promise<R
   return result;
 };
 
-const conformanceMessage = (key: string, args: string[] = []): string => {
-  const templates: Record<string, string> = {
-    'verify.violation.notFound': 'user not found',
-    'verify.violation.error': 'error: %s',
-    'verify.violation.missing': '%s missing: %s',
-    'verify.violation.extra': '%s extra (sync): %s',
-    'verify.violation.profile': 'profile mismatch: %s -> %s',
-    'verify.violation.role': 'role mismatch: %s -> %s',
-  };
-  return (templates[key] ?? key).replaceAll('%s', () => args.shift() ?? '');
-};
-
 const targetRequests = async (
-  conn: Connection,
   options: {
     user?: string;
     usersPath?: string;
@@ -144,13 +140,12 @@ const targetRequests = async (
   }
   if (options.usersDoc) return extractDefTargets(options.usersDoc, options.externalId, fieldMap);
   if (!options.usersPath) throw new Error('A user or users definition is required.');
-  const { buildTargetRequests } = await import('./lifecycle/targeting.js');
   return buildTargetRequests(
     {
       user: undefined,
       'users-def': options.usersPath,
       'external-id': options.externalId,
-      'input-format': options.inputFormat as 'json' | 'csv' | undefined,
+      'input-format': options.inputFormat,
       'csv-list-delimiter': options.csvListDelimiter,
     },
     fieldMap
@@ -159,10 +154,10 @@ const targetRequests = async (
 
 const resolveTargetSelection = async (
   conn: Connection,
-  options: Parameters<typeof targetRequests>[1],
+  options: Parameters<typeof targetRequests>[0],
   fieldMap: Awaited<ReturnType<typeof describeUserFields>>
 ): Promise<{ targets: ResolvedTargetUser[]; errors: TargetError[] }> => {
-  const requested = await targetRequests(conn, options, fieldMap);
+  const requested = await targetRequests(options, fieldMap);
   const resolved = await resolveTargets(conn, requested.requests, fieldMap);
   return { targets: resolved.targets, errors: requested.errors.concat(resolved.errors) };
 };
@@ -177,13 +172,11 @@ const freezePlan = async (
   const fieldMap = await describeUserFields(conn);
   const selection = await resolveTargetSelection(conn, options, fieldMap);
   const targets = selection.targets;
-  const rows = targets.length
-    ? (
-        await conn.query<UserLoginRow>(
-          `SELECT Id, UserId, IsFrozen FROM UserLogin WHERE UserId IN (${soqlIn(targets.map((target) => target.Id))})`
-        )
-      ).records
-    : [];
+  const rows = await queryAllInChunks<UserLoginRow>(
+    conn,
+    [...new Set(targets.map((target) => target.Id))],
+    (chunk) => `SELECT Id, UserId, IsFrozen FROM UserLogin WHERE UserId IN (${soqlIn(chunk)})`
+  );
   const byUserId = new Map(rows.map((row) => [row.UserId, row]));
   const users = selection.errors.map(failedResult);
   const updates: FreezeUpdate[] = [];
@@ -225,11 +218,11 @@ const applyFreezePlan = async (conn: Connection, plan: FreezePlan, ctx?: UseCase
     warnings: [...user.warnings],
   }));
   if (plan.updates.length > 0) {
-    const saved = await conn.sobject('UserLogin').update(
+    const results = await chunkedDml(
       plan.updates.map((update) => update.row),
-      { allOrNone: false }
+      (chunk, options) => conn.sobject('UserLogin').update(chunk, options),
+      () => checkCancelled(ctx)
     );
-    const results = Array.isArray(saved) ? saved : [saved];
     results.forEach((saveResult: { success: boolean; errors?: Array<{ message?: string }> }, index: number) => {
       const user = users[plan.updates[index].resultIndex];
       if (saveResult.success) {
@@ -237,7 +230,7 @@ const applyFreezePlan = async (conn: Connection, plan: FreezePlan, ctx?: UseCase
         user.actions.push(makeNotice(plan.updates[index].actionKey));
       } else {
         user.status = 'failed';
-        user.errors.push(...(saveResult.errors ?? []).map((error) => error.message ?? String(error)));
+        user.errors.push(...(saveResult.errors ?? []).map((error) => error.message ?? coerceToString(error)));
       }
     });
   }
@@ -577,7 +570,7 @@ export const strip: WriteUseCase<StripOptions, StripPlan, LifecycleResult> = {
     for (const state of plan.states) {
       checkCancelled(ctx);
       // eslint-disable-next-line no-await-in-loop
-      await applyStripState(conn, state);
+      await applyStripState(conn, state, () => checkCancelled(ctx));
     }
     const users = plan.errors.map(failedResult).concat(plan.states.map((state) => state.result));
     endProgress(ctx);
@@ -618,7 +611,7 @@ export const diff: ReadUseCase<
       });
       if (!options.verify) return result;
       const { verifyUserDiff } = await import('./lifecycle/conformance.js');
-      return verifyUserDiff(result, conformanceMessage);
+      return verifyUserDiff(result, lifecycleMessage);
     }),
 };
 
@@ -838,7 +831,13 @@ const provisionPlan = async (
   });
   const licenses = await calculateUserLicenseUsage(conn, plans);
   const validationResults = validationResultsFor(entries.filter(({ user }) => user.validationErrors?.length));
-  const planned = await Promise.all(previewPlans.map((plan) => planDryRunResult({ conn, plan, refs })));
+  const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
+    conn,
+    previewPlans.filter((plan) => plan.errors.length === 0).map((plan) => plan.existing?.Id)
+  );
+  const planned = await Promise.all(
+    previewPlans.map((plan) => planDryRunResult({ conn, plan, refs, frozenLoginIdsByUser }))
+  );
   const allPreviewResults = validationResults.concat(planned).sort((left, right) => left.order - right.order);
   const preview = {
     summary: summarize(
@@ -903,6 +902,11 @@ const applyProvisionPlan = async (
       );
     }
   }
+  checkCancelled(ctx);
+  const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
+    conn,
+    saved.map((outcome) => outcome.id)
+  );
   const applied: OrderedUserResult[] = [];
   for (const outcome of saved) {
     checkCancelled(ctx);
@@ -911,6 +915,7 @@ const applyProvisionPlan = async (
       conn,
       outcome,
       refs,
+      frozenLoginIdsByUser,
       beforeWrite: () => checkCancelled(ctx),
     });
     applied.push(outcomeResult);
@@ -1007,12 +1012,11 @@ const resolveRestoreRefs = async (
 ): Promise<Record<string, RefResolution>> => {
   const query = async (table: string, values: string[], name: string, where = ''): Promise<RefResolution> => {
     const unique = [...new Set(values)];
-    if (unique.length === 0) return { resolved: {}, missing: [] };
-    const rows = (
-      await conn.query<{ Id: string } & Record<string, string>>(
-        `SELECT Id, ${name} FROM ${table} WHERE ${name} IN (${soqlIn(unique)})${where ? ` AND ${where}` : ''}`
-      )
-    ).records;
+    const rows = await queryAllInChunks<{ Id: string } & Record<string, string>>(
+      conn,
+      unique,
+      (chunk) => `SELECT Id, ${name} FROM ${table} WHERE ${name} IN (${soqlIn(chunk)})${where ? ` AND ${where}` : ''}`
+    );
     const resolved = Object.fromEntries(rows.map((row) => [row[name], row.Id]));
     return { resolved, missing: unique.filter((value) => !resolved[value]) };
   };
@@ -1186,17 +1190,35 @@ const makeRestoreUserPlan = (
   };
 };
 
-const applyRestoreUserPlan = async (conn: Connection, plan: RestoreUserPlan): Promise<void> => {
+const applyRestoreUserPlan = async (
+  conn: Connection,
+  plan: RestoreUserPlan,
+  beforeWrite: () => void
+): Promise<void> => {
   const result = plan.result;
   if (plan.userUpdate)
-    await runRecordUpdate({ conn, result, sobject: 'User', rows: [plan.userUpdate], actionKey: 'activated' });
-  await runRecordUpdate({ conn, result, sobject: 'UserLogin', rows: plan.loginUpdates, actionKey: 'unfrozen' });
+    await runRecordUpdate({
+      conn,
+      result,
+      sobject: 'User',
+      rows: [plan.userUpdate],
+      actionKey: 'activated',
+      beforeWrite,
+    });
+  await runRecordUpdate({
+    conn,
+    result,
+    sobject: 'UserLogin',
+    rows: plan.loginUpdates,
+    actionKey: 'unfrozen',
+    beforeWrite,
+  });
   const create = async (
     sobject: 'PermissionSetAssignment' | 'GroupMember' | 'PermissionSetLicenseAssign',
     rows: Array<Record<string, string>>,
     actionKey: string,
     items: LabelBundle[]
-  ): Promise<void> => runAssignmentCreates({ conn, result, sobject, rows, actionKey, items });
+  ): Promise<void> => runAssignmentCreates({ conn, result, sobject, rows, actionKey, items, beforeWrite });
   await create(
     'PermissionSetAssignment',
     plan.permissionSetAdds.map((id) => ({ AssigneeId: plan.userId, PermissionSetId: id })),
@@ -1284,7 +1306,7 @@ export const restore: WriteUseCase<RestoreOptions, RestorePlan, LifecycleResult>
     for (const user of plan.users) {
       checkCancelled(ctx);
       // eslint-disable-next-line no-await-in-loop
-      await applyRestoreUserPlan(conn, user);
+      await applyRestoreUserPlan(conn, user, () => checkCancelled(ctx));
     }
     const users = plan.errors.concat(plan.users.map((user) => user.result));
     endProgress(ctx);

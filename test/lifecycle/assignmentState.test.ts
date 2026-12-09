@@ -90,6 +90,22 @@ describe('lifecycle assignmentState', () => {
     });
   });
 
+  it('includes permission set assignments from subsequent pages', async () => {
+    const first = { Id: '0PA1', AssigneeId: '0051', PermissionSetId: '0PS1' };
+    const second = { Id: '0PA2', AssigneeId: '0051', PermissionSetId: '0PS2' };
+    const conn = {
+      query: sinon.stub().resolves({ records: [first], done: false, nextRecordsUrl: '/psa/2' }),
+      queryMore: sinon
+        .stub()
+        .withArgs('/psa/2')
+        .resolves({ records: [second], done: true }),
+    };
+
+    const state = await loadAssignmentState(conn as never, ['0051'], { permissionSetAssignments: true });
+
+    expect(state.psaByUserId.get('0051')).to.deep.equal([first, second]);
+  });
+
   it('batches assignment state queries by target ids', async () => {
     const ids = Array.from({ length: 101 }, (_, index) => `005xx000000${String(index).padStart(6, '0')}`);
     const conn = {

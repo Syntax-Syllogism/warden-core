@@ -1,12 +1,13 @@
 import type { Connection } from '@salesforce/core';
+import { queryAll } from '../shared/soql.js';
 import type { CanonicalizedUser, UserFieldMeta } from '../provisioning/planner.js';
 import { relatedContextValueSchema } from '../spec/usersDefinition.js';
 import { describeSobject, type SobjectDescribeCache } from '../shared/userFields.js';
 import { soqlIn } from '../shared/sfUtils.js';
+import { provisioningMessage } from '../provisioning/messages.js';
 import { isEligibleLookupField } from './preflight.js';
 import { matchQueryBatches } from './queries.js';
 import { isAbsent, parseSource, resolveSource } from './sources.js';
-import { relatedRecordsMessage } from './messages.js';
 import type { RelatedCatalog, RelatedMessage } from './types.js';
 
 type ContextResult = { values: Record<string, unknown>; errors: string[]; errorsByName: Map<string, string[]> };
@@ -31,7 +32,7 @@ const collectContextRequests = (
   options: ContextOptions,
   results: Map<number, ContextResult>
 ): Map<string, LookupGroup> => {
-  const { users, catalog, userFieldMap, message = relatedRecordsMessage } = options;
+  const { users, catalog, userFieldMap, message = provisioningMessage } = options;
   const groups = new Map<string, LookupGroup>();
   for (const { order, user } of users) {
     const result: ContextResult = { values: {}, errors: [], errorsByName: new Map() };
@@ -86,7 +87,7 @@ const collectContextRequests = (
 
 /** Resolve only selected relationships' context names, batching lookup values across users. */
 export const resolveRelatedContext = async (options: ContextOptions): Promise<Map<number, ContextResult>> => {
-  const { conn, cache, message = relatedRecordsMessage } = options;
+  const { conn, cache, message = provisioningMessage } = options;
   const results = new Map<number, ContextResult>();
   const groups = collectContextRequests(options, results);
   for (const group of groups.values()) {
@@ -112,9 +113,7 @@ export const resolveRelatedContext = async (options: ContextOptions): Promise<Ma
           addContextError(results.get(request.order)!, request.name, message('errorInvalidLookup', [request.name]));
       });
       group.requests = group.requests.filter((r) => !rejected.has(r.value));
-      const requests = chunks.map(
-        async (chunk) => (await conn.query<Record<string, unknown>>(`${prefix}${soqlIn(chunk)})`)).records
-      );
+      const requests = chunks.map((chunk) => queryAll<Record<string, unknown>>(conn, `${prefix}${soqlIn(chunk)})`));
       // eslint-disable-next-line no-await-in-loop
       const rows = (await Promise.all(requests)).flat();
       const normalize = (value: unknown): string =>

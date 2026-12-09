@@ -7,5 +7,5 @@
   "statements": 75,
   "functions": 75,
   "branches": 75,
-  "reporter": ["text-summary", "text"]
+  "reporter": ["text-summary", "text", "json-summary"]
 }

@@ -365,12 +365,13 @@ describe('related-record v2', () => {
     const entries = Array.from({ length: 250 }, (_, i) => ({
       planId: String(i),
       relatedPlans: [beforePlan(i)],
-      target: {} as Record<string, unknown>,
+      target: {},
     }));
     await applyBeforeRelatedPhase({ sobject: () => ({ create }) } as never, entries);
     expect(create.firstCall.args[0]).to.have.length(200);
     expect(create.secondCall.args[0]).to.have.length(50);
-    expect(entries[0].target.ContactId).to.equal('003-0');
+    expect(entries[0].target).to.have.property('ContactId', '003-0');
+    expect(entries[249].target).to.have.property('ContactId', '003-49');
   });
 
   it('reads generated linking values only for created records and fails missing values', async () => {

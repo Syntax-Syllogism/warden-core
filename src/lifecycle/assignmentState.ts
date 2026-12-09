@@ -1,5 +1,6 @@
 import type { Connection } from '@salesforce/core';
-import { batch, soqlIn } from '../shared/sfUtils.js';
+import { batch, coerceToString, soqlIn } from '../shared/sfUtils.js';
+import { queryAll } from '../shared/soql.js';
 import type { LabelBundle } from './types.js';
 
 export type UserLoginRow = {
@@ -94,14 +95,14 @@ const emptyState = (): AssignmentState => ({
 });
 
 const queryRowsByUser = async <T extends { [key: string]: unknown }>(
-  conn: Pick<Connection, 'query'>,
+  conn: Pick<Connection, 'query' | 'queryMore'>,
   soql: string,
   keyField: string
 ): Promise<Map<string, T[]>> => {
-  const rows = ((await conn.query(soql)) as unknown as { records: T[] }).records;
+  const rows = await queryAll<T>(conn, soql);
   const map = new Map<string, T[]>();
   for (const row of rows) {
-    const key = String(row[keyField] ?? '');
+    const key = coerceToString(row[keyField] ?? '');
     const group = map.get(key) ?? [];
     group.push(row);
     map.set(key, group);
@@ -120,7 +121,7 @@ const mergeMaps = <T>(maps: Array<Map<string, T[]>>): Map<string, T[]> => {
 };
 
 const queryRowsByUserBatched = async <T extends { [key: string]: unknown }>(
-  conn: Pick<Connection, 'query'>,
+  conn: Pick<Connection, 'query' | 'queryMore'>,
   targetIds: string[],
   buildSoql: (inClause: string) => string,
   keyField: string

@@ -1,4 +1,5 @@
 import type { Connection } from '@salesforce/core';
+import { queryAll } from '../shared/soql.js';
 import {
   type CanonicalizedUser,
   type PersonaDefinition,
@@ -412,17 +413,17 @@ export const executePersonaDiff = async (request: PersonaDiffRequest): Promise<U
 const queryUserRoles = async (conn: Connection, ids: string[]): Promise<Map<string, ProfileRoleState>> => {
   if (ids.length === 0) return new Map();
   const rowBatches = await Promise.all(
-    batch([...new Set(ids)], QUERY_BATCH_SIZE).map(
-      async (idBatch) =>
-        (
-          await conn.query<{
-            Id: string;
-            ProfileId?: string | null;
-            Profile?: { Name?: string } | null;
-            UserRoleId?: string | null;
-            UserRole?: { Name?: string } | null;
-          }>(`SELECT Id, ProfileId, Profile.Name, UserRoleId, UserRole.Name FROM User WHERE Id IN (${soqlIn(idBatch)})`)
-        ).records
+    batch([...new Set(ids)], QUERY_BATCH_SIZE).map((idBatch) =>
+      queryAll<{
+        Id: string;
+        ProfileId?: string | null;
+        Profile?: { Name?: string } | null;
+        UserRoleId?: string | null;
+        UserRole?: { Name?: string } | null;
+      }>(
+        conn,
+        `SELECT Id, ProfileId, Profile.Name, UserRoleId, UserRole.Name FROM User WHERE Id IN (${soqlIn(idBatch)})`
+      )
     )
   );
   return new Map<string, ProfileRoleState>(
@@ -440,7 +441,8 @@ const queryUserRoles = async (conn: Connection, ids: string[]): Promise<Map<stri
     )
   );
 };
-const partitionIds = (
+/** @internal */
+export const partitionIds = (
   currentIds: string[],
   intendedIds: string[],
   mode?: AssignmentCategoryDelta['mode']

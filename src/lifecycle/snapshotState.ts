@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Connection } from '@salesforce/core';
 import { detectInputFormat, readCsvRows, restoreCsvFormula, serializeCsv } from '../shared/csv.js';
-import { soqlIn } from '../shared/sfUtils.js';
+import { queryAllInChunks, soqlIn } from '../shared/soql.js';
 import { parseSnapshot } from '../spec/parse.js';
 import type { UserSnapshotEntry, UserSnapshotFile } from '../spec/snapshot.js';
 import type { ResolvedTargetUser } from './types.js';
@@ -29,12 +29,11 @@ const resolveMissingNames = async (
   const missingIds = unique(
     references.filter((reference) => reference.id && !reference.name).map((reference) => reference.id)
   );
-  if (missingIds.length === 0) return names;
-  const rows = (
-    await conn.query<{ Id: string } & Record<string, string | undefined>>(
-      `SELECT Id, ${nameField} FROM ${table} WHERE Id IN (${soqlIn(missingIds)})`
-    )
-  ).records;
+  const rows = await queryAllInChunks<{ Id: string } & Record<string, string | undefined>>(
+    conn,
+    missingIds,
+    (chunk) => `SELECT Id, ${nameField} FROM ${table} WHERE Id IN (${soqlIn(chunk)})`
+  );
   for (const row of rows) {
     const name = row[nameField];
     if (name) names.set(row.Id, name);
@@ -162,7 +161,6 @@ const snapshotAssignmentCategories = [
   ['permissionSetLicenses', 'permissionSetLicense'],
 ] as const;
 
-type SnapshotAssignmentField = (typeof snapshotAssignmentCategories)[number][0];
 const emptySnapshotCategory = 'emptySnapshot';
 
 export const serializeSnapshotCsv = (snapshot: UserSnapshotFile): string => {
@@ -328,9 +326,7 @@ const deserializeSnapshotCsvUnchecked = (source: string, path = '<snapshot>'): U
     if (!match || !matchValue || !userId) {
       throw new Error(`Snapshot CSV ${path}:${row.line} must include match, matchValue, and userId.`);
     }
-    const assignmentField = snapshotAssignmentCategories.find(([, value]) => value === category)?.[0] as
-      | SnapshotAssignmentField
-      | undefined;
+    const assignmentField = snapshotAssignmentCategories.find(([, value]) => value === category)?.[0];
     if (category !== 'none' && !assignmentField) {
       throw new Error(`Snapshot CSV ${path}:${row.line} has unknown category "${category}".`);
     }

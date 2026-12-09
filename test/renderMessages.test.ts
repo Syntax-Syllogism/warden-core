@@ -6,6 +6,8 @@ import {
   renderMessagesFor,
   renderProvisionHuman,
   renderSnapshotCsv,
+  renderUserConformanceCsv,
+  renderUserConformanceHuman,
   snapshotToLifecycleResult,
   type ProvisionResult,
   type UserAccessResult,
@@ -66,12 +68,46 @@ describe('default rendering', () => {
     ])
       expect(renderMessages(key)).not.to.equal(key);
     expect(renderMessages('wouldRemovePermissionSet', ['2'])).to.equal('Would remove 2 permission set assignments.');
+    expect(renderMessages('verify.violation.missing', ['permissionSets', 'MissingPerm'])).to.equal(
+      'permissionSets missing: MissingPerm'
+    );
     expect(renderMessages('unknown.key')).to.equal('unknown.key');
     expect(renderMessagesFor('diff')('info.summary', ['2', '1', '0'])).to.equal(
       'Compared 2 users: 1 with drift, 0 failed.'
     );
     expect(renderMessagesFor('freeze')('info.summary', ['1', '', '0', '1', '0'])).to.equal(
       'Processed 1 user: 0 changed, 1 unchanged, 0 failed.'
+    );
+  });
+
+  it('renders conformance verdicts with the lifecycle violation text', () => {
+    const verdicts = [
+      { key: 'alice', conformant: true, violations: [] },
+      {
+        key: 'bob',
+        conformant: false,
+        violations: [
+          renderMessages('verify.violation.missing', ['permissionSets', 'Support']),
+          renderMessages('verify.violation.role', ['Sales', 'Service']),
+        ],
+      },
+    ];
+
+    expect(renderUserConformanceHuman(verdicts, renderMessages)).to.equal(
+      [
+        'Verified 2 users: 1 conformant, 1 non-conformant.',
+        '',
+        'bob: non-conformant',
+        '  - permissionSets missing: Support',
+        '  - role mismatch: Sales -> Service',
+      ].join('\n')
+    );
+    expect(renderUserConformanceCsv(verdicts)).to.equal(
+      [
+        'key,conformant,violations',
+        'alice,true,',
+        'bob,false,permissionSets missing: Support; role mismatch: Sales -> Service',
+      ].join('\n')
     );
   });
 
@@ -177,7 +213,7 @@ describe('default rendering', () => {
       rows: [{ ...row, targetType: 'apex-class', targetName: 'MyClass', access: { kind: 'enabled', enabled: true } }],
     } as UserAccessResult;
     expect(renderAccessResult(enabled)).to.include('Alice      alice@example.test  yes      Profile: Standard User');
-    expect(renderAccessResult({ ...base, targetType: 'field' } as UserAccessResult, 'Alice')).to.include(
+    expect(renderAccessResult({ ...base, targetType: 'field' }, 'Alice')).to.include(
       'No access grants matched this user and scope.'
     );
   });

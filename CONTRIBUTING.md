@@ -17,6 +17,14 @@ Thank you for your interest in contributing to warden-core! This is a hobbyist p
 
 See the [README](README.md) for instructions on how to set up the project locally.
 
+## Test Coverage
+
+`npm test` checks the global c8 thresholds and separate thresholds for
+`src/access` and `src/lifecycle`. The
+[directory coverage check](scripts/check-coverage-dirs.mjs) uses covered and total
+counts from `coverage/coverage-summary.json` across each directory and its
+subdirectories. It checks lines, statements, functions, and branches.
+
 ## Code of Conduct
 
 Please note that this project is released with a [Contributor Code of Conduct](CODE_OF_CONDUCT.md). By participating in this project you agree to abide by its terms.

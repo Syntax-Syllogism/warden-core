@@ -1,13 +1,14 @@
 import type { Connection } from '@salesforce/core';
+import { queryAll } from '../shared/soql.js';
 import type { CanonicalizedUser, UserFieldMeta, ValidationError } from '../provisioning/planner.js';
-import { soqlIn } from '../shared/sfUtils.js';
+import { coerceToString, soqlIn } from '../shared/sfUtils.js';
 import type { SobjectDescribeCache, SobjectDescribeInfo } from '../shared/userFields.js';
+import { provisioningMessage } from '../provisioning/messages.js';
 import type { RelatedPreflightResult } from './preflight.js';
 import { resolveSource, parseSource } from './sources.js';
 import type { RelatedCatalog, RelatedMessage, RelatedRecordPlan, RelationshipDef } from './types.js';
 import { matchQueryBatches } from './queries.js';
 import { resolveRelatedContext } from './context.js';
-import { relatedRecordsMessage } from './messages.js';
 
 /** Salesforce accepts at most 200 records per create/update request. */
 export const RELATED_DML_CHUNK_SIZE = 200;
@@ -138,8 +139,8 @@ const queryExistingRecords = async (
       const prefix = `SELECT ${select} FROM ${primaryDef.sobject} WHERE ${matchField} IN (`;
       const rows = (
         await Promise.all(
-          matchQueryBatches([...group.values], prefix).map(
-            async (chunk) => (await conn.query<ExistingRelatedRecord>(`${prefix}${soqlIn(chunk)})`)).records
+          matchQueryBatches([...group.values], prefix).map((chunk) =>
+            queryAll<ExistingRelatedRecord>(conn, `${prefix}${soqlIn(chunk)})`)
           )
         )
       ).flat();
@@ -147,7 +148,7 @@ const queryExistingRecords = async (
       for (const row of rows) {
         const rowValue = row[matchField];
         if (rowValue === undefined || rowValue === null) continue;
-        const valueKey = matchValueKey(String(rowValue), primaryDef, preflight);
+        const valueKey = matchValueKey(coerceToString(rowValue), primaryDef, preflight);
         byValue.set(valueKey, (byValue.get(valueKey) ?? []).concat(row));
       }
       return [key, byValue] as const;
@@ -338,7 +339,7 @@ export const buildRelatedPlans = async (options: {
   message?: RelatedMessage;
   cache?: SobjectDescribeCache;
 }): Promise<Map<number, RelatedRecordPlan[]>> => {
-  const { conn, users, catalog, preflight, userFieldMap, message = relatedRecordsMessage } = options;
+  const { conn, users, catalog, preflight, userFieldMap, message = provisioningMessage } = options;
   const contexts = await resolveRelatedContext({
     conn,
     users,
@@ -408,7 +409,7 @@ export const warnRelatedProfileLicenses = async (
     relatedPlans?: RelatedRecordPlan[];
   }>,
   warnings: string[],
-  message: RelatedMessage = relatedRecordsMessage
+  message: RelatedMessage = provisioningMessage
 ): Promise<void> => {
   const counts = new Map<string, number>();
   for (const plan of plans) {
@@ -422,13 +423,8 @@ export const warnRelatedProfileLicenses = async (
   try {
     const profiles = (
       await Promise.all(
-        matchQueryBatches([...counts.keys()], prefix).map(
-          async (chunk) =>
-            (
-              await conn.query<{ Id: string; Name: string; UserLicense?: { Name?: string } }>(
-                `${prefix}${soqlIn(chunk)})`
-              )
-            ).records
+        matchQueryBatches([...counts.keys()], prefix).map((chunk) =>
+          queryAll<{ Id: string; Name: string; UserLicense?: { Name?: string } }>(conn, `${prefix}${soqlIn(chunk)})`)
         )
       )
     ).flat();

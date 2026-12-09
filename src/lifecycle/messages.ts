@@ -1,4 +1,14 @@
+export const verificationViolationText = {
+  'verify.violation.error': 'error: %s',
+  'verify.violation.extra': '%s extra (sync): %s',
+  'verify.violation.missing': '%s missing: %s',
+  'verify.violation.notFound': 'user not found',
+  'verify.violation.profile': 'profile mismatch: %s -> %s',
+  'verify.violation.role': 'role mismatch: %s -> %s',
+};
+
 const TEXT: Record<string, string> = {
+  ...verificationViolationText,
   errorInvalidJson: 'Failed to parse JSON file %s: %s',
   errorInvalidPersonaDefinition: 'persona-def.json must contain a personas object.',
   errorPersonasWithoutDefinition: 'User "%s" lists personas but no --personas-def was supplied.',
