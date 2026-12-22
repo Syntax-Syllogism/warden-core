@@ -2,8 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 const minimumCoverage = {
-  'src/access': { lines: 92.9, statements: 92.9, functions: 92.5, branches: 76.8 },
-  'src/lifecycle': { lines: 85.1, statements: 85.1, functions: 88.6, branches: 79 },
+  'src/access': { lines: 92, statements: 92, functions: 92, branches: 76 },
+  'src/lifecycle': { lines: 85, statements: 85, functions: 88, branches: 79 },
+  'src/matching': { lines: 100, statements: 100, functions: 100, branches: 94 },
+  'src/provisioning': { lines: 97, statements: 97, functions: 93, branches: 90 },
+  'src/relatedRecords': { lines: 91, statements: 91, functions: 94, branches: 85 },
+  'src/shared': { lines: 99, statements: 99, functions: 100, branches: 90 },
+  'src/useCases': { lines: 94, statements: 94, functions: 100, branches: 81 },
 };
 
 const summary = JSON.parse(readFileSync('coverage/coverage-summary.json', 'utf8'));

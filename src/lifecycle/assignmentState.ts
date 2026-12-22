@@ -1,5 +1,5 @@
 import type { Connection } from '@salesforce/core';
-import { batch, coerceToString, soqlIn } from '../shared/sfUtils.js';
+import { batch, coerceToString, runBatches, soqlIn } from '../shared/sfUtils.js';
 import { queryAll } from '../shared/soql.js';
 import type { LabelBundle } from './types.js';
 
@@ -86,6 +86,8 @@ export type AssignmentStateOptions = {
 };
 
 const QUERY_BATCH_SIZE = 100;
+/** How many chunk queries one loadAssignmentState call has in flight at once, across all row types. */
+export const ASSIGNMENT_QUERY_CONCURRENCY = 4;
 
 const emptyState = (): AssignmentState => ({
   userLoginByUserId: new Map<string, UserLoginRow[]>(),
@@ -94,42 +96,29 @@ const emptyState = (): AssignmentState => ({
   pslByUserId: new Map<string, PermissionSetLicenseAssignRow[]>(),
 });
 
-const queryRowsByUser = async <T extends { [key: string]: unknown }>(
+/** One row type's chunk reads, left unstarted so the caller can bound them together with other types. */
+const rowsByUserReader = <T extends { [key: string]: unknown }>(
   conn: Pick<Connection, 'query' | 'queryMore'>,
-  soql: string,
-  keyField: string
-): Promise<Map<string, T[]>> => {
-  const rows = await queryAll<T>(conn, soql);
-  const map = new Map<string, T[]>();
-  for (const row of rows) {
-    const key = coerceToString(row[keyField] ?? '');
-    const group = map.get(key) ?? [];
-    group.push(row);
-    map.set(key, group);
-  }
-  return map;
-};
-
-const mergeMaps = <T>(maps: Array<Map<string, T[]>>): Map<string, T[]> => {
-  const merged = new Map<string, T[]>();
-  for (const map of maps) {
-    for (const [key, rows] of map.entries()) {
-      merged.set(key, (merged.get(key) ?? []).concat(rows));
-    }
-  }
-  return merged;
-};
-
-const queryRowsByUserBatched = async <T extends { [key: string]: unknown }>(
-  conn: Pick<Connection, 'query' | 'queryMore'>,
-  targetIds: string[],
+  idBatches: string[][],
   buildSoql: (inClause: string) => string,
   keyField: string
-): Promise<Map<string, T[]>> => {
-  const maps = await Promise.all(
-    batch(targetIds, QUERY_BATCH_SIZE).map((idBatch) => queryRowsByUser<T>(conn, buildSoql(soqlIn(idBatch)), keyField))
-  );
-  return mergeMaps(maps);
+): { reads: Array<() => Promise<void>>; rowsByUser: () => Map<string, T[]> } => {
+  const chunks: T[][] = [];
+  return {
+    reads: idBatches.map((idBatch, index) => async (): Promise<void> => {
+      chunks[index] = await queryAll<T>(conn, buildSoql(soqlIn(idBatch)));
+    }),
+    rowsByUser: (): Map<string, T[]> => {
+      const map = new Map<string, T[]>();
+      for (const row of chunks.flat()) {
+        const key = coerceToString(row[keyField] ?? '');
+        const group = map.get(key) ?? [];
+        group.push(row);
+        map.set(key, group);
+      }
+      return map;
+    },
+  };
 };
 
 const shouldLoad = (options: AssignmentStateOptions | undefined, key: keyof AssignmentStateOptions): boolean =>
@@ -142,43 +131,45 @@ export const loadAssignmentState = async (
 ): Promise<AssignmentState> => {
   if (targetIds.length === 0) return emptyState();
 
-  const [userLoginByUserId, psaByUserId, groupByUserId, pslByUserId] = await Promise.all([
-    shouldLoad(options, 'userLogin')
-      ? queryRowsByUserBatched<UserLoginRow>(
-          conn,
-          targetIds,
-          (inClause) => `SELECT Id, UserId, IsFrozen FROM UserLogin WHERE UserId IN (${inClause})`,
-          'UserId'
-        )
-      : Promise.resolve(new Map<string, UserLoginRow[]>()),
-    shouldLoad(options, 'permissionSetAssignments')
-      ? queryRowsByUserBatched<PermissionSetAssignmentRow>(
-          conn,
-          targetIds,
-          (inClause) =>
-            `SELECT Id, AssigneeId, PermissionSetId, PermissionSetGroupId, PermissionSet.IsOwnedByProfile, PermissionSet.Name, PermissionSet.Label, PermissionSetGroup.DeveloperName, PermissionSetGroup.MasterLabel FROM PermissionSetAssignment WHERE AssigneeId IN (${inClause})`,
-          'AssigneeId'
-        )
-      : Promise.resolve(new Map<string, PermissionSetAssignmentRow[]>()),
-    shouldLoad(options, 'groupMemberships')
-      ? queryRowsByUserBatched<GroupMemberRow>(
-          conn,
-          targetIds,
-          (inClause) =>
-            `SELECT Id, GroupId, UserOrGroupId, Group.Type, Group.DeveloperName, Group.Name FROM GroupMember WHERE UserOrGroupId IN (${inClause}) AND Group.Type IN ('Regular', 'Queue')`,
-          'UserOrGroupId'
-        )
-      : Promise.resolve(new Map<string, GroupMemberRow[]>()),
-    shouldLoad(options, 'permissionSetLicenses')
-      ? queryRowsByUserBatched<PermissionSetLicenseAssignRow>(
-          conn,
-          targetIds,
-          (inClause) =>
-            `SELECT Id, AssigneeId, PermissionSetLicenseId, PermissionSetLicense.DeveloperName, PermissionSetLicense.MasterLabel FROM PermissionSetLicenseAssign WHERE AssigneeId IN (${inClause})`,
-          'AssigneeId'
-        )
-      : Promise.resolve(new Map<string, PermissionSetLicenseAssignRow[]>()),
-  ]);
+  const idBatchesFor = (key: keyof AssignmentStateOptions): string[][] =>
+    shouldLoad(options, key) ? batch(targetIds, QUERY_BATCH_SIZE) : [];
+  const userLogins = rowsByUserReader<UserLoginRow>(
+    conn,
+    idBatchesFor('userLogin'),
+    (inClause) => `SELECT Id, UserId, IsFrozen FROM UserLogin WHERE UserId IN (${inClause})`,
+    'UserId'
+  );
+  const assignments = rowsByUserReader<PermissionSetAssignmentRow>(
+    conn,
+    idBatchesFor('permissionSetAssignments'),
+    (inClause) =>
+      `SELECT Id, AssigneeId, PermissionSetId, PermissionSetGroupId, PermissionSet.IsOwnedByProfile, PermissionSet.Name, PermissionSet.Label, PermissionSetGroup.DeveloperName, PermissionSetGroup.MasterLabel FROM PermissionSetAssignment WHERE AssigneeId IN (${inClause})`,
+    'AssigneeId'
+  );
+  const memberships = rowsByUserReader<GroupMemberRow>(
+    conn,
+    idBatchesFor('groupMemberships'),
+    (inClause) =>
+      `SELECT Id, GroupId, UserOrGroupId, Group.Type, Group.DeveloperName, Group.Name FROM GroupMember WHERE UserOrGroupId IN (${inClause}) AND Group.Type IN ('Regular', 'Queue')`,
+    'UserOrGroupId'
+  );
+  const licenses = rowsByUserReader<PermissionSetLicenseAssignRow>(
+    conn,
+    idBatchesFor('permissionSetLicenses'),
+    (inClause) =>
+      `SELECT Id, AssigneeId, PermissionSetLicenseId, PermissionSetLicense.DeveloperName, PermissionSetLicense.MasterLabel FROM PermissionSetLicenseAssign WHERE AssigneeId IN (${inClause})`,
+    'AssigneeId'
+  );
+  await runBatches(
+    [userLogins, assignments, memberships, licenses].flatMap((reader) => reader.reads),
+    ASSIGNMENT_QUERY_CONCURRENCY,
+    (read) => read()
+  );
 
-  return { userLoginByUserId, psaByUserId, groupByUserId, pslByUserId };
+  return {
+    userLoginByUserId: userLogins.rowsByUser(),
+    psaByUserId: assignments.rowsByUser(),
+    groupByUserId: memberships.rowsByUser(),
+    pslByUserId: licenses.rowsByUser(),
+  };
 };

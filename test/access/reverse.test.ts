@@ -96,4 +96,193 @@ describe('resolveReverseAccess', () => {
     });
     expect(query.callCount).to.equal(1);
   });
+
+  it('subtracts object muting permissions from the group grant', async () => {
+    const objectTarget: ValidatedAccessTarget = { type: 'object', targetName: 'Account', sobjectType: 'Account' };
+    const query = stubQuery({
+      'FROM PermissionSetAssignment': [groupAssignment],
+      "AND PermissionSet.Type = 'Muting'": [
+        { PermissionSetGroupId: component.PermissionSetGroupId, PermissionSetId: '0PSMuting' },
+      ],
+      'FROM PermissionSetGroupComponent': [
+        { ...component, PermissionSet: { Name: 'Support_Objects', Type: 'Regular' } },
+      ],
+      "ParentId IN ('0PSMuting')": [
+        {
+          ParentId: '0PSMuting',
+          PermissionsRead: false,
+          PermissionsCreate: true,
+          PermissionsEdit: false,
+          PermissionsDelete: true,
+          PermissionsViewAllRecords: false,
+          PermissionsModifyAllRecords: true,
+        },
+      ],
+      "ParentId IN ('0PSComponent')": [
+        {
+          ParentId: '0PSComponent',
+          SobjectType: 'Account',
+          PermissionsRead: true,
+          PermissionsCreate: true,
+          PermissionsEdit: true,
+          PermissionsDelete: true,
+          PermissionsViewAllRecords: true,
+          PermissionsModifyAllRecords: true,
+        },
+      ],
+    });
+
+    const result = await resolveReverseAccess({ query } as unknown as Connection, user, objectTarget);
+
+    expect(result.rows).to.have.lengthOf(1);
+    expect(result.rows[0].access).to.deep.equal({
+      kind: 'object',
+      read: true,
+      create: false,
+      edit: true,
+      delete: false,
+      viewAll: true,
+      modifyAll: false,
+    });
+    const mutingQuery = query
+      .getCalls()
+      .map((call) => call.args[0] as string)
+      .find((soql) => soql.includes('Parent.IsOwnedByProfile = false'));
+    expect(mutingQuery).to.equal(
+      [
+        'SELECT ParentId, PermissionsRead, PermissionsCreate, PermissionsEdit, PermissionsDelete, PermissionsViewAllRecords, PermissionsModifyAllRecords',
+        'FROM ObjectPermissions',
+        'WHERE Parent.IsOwnedByProfile = false',
+        "AND ParentId IN ('0PSMuting')",
+        "AND SobjectType = 'Account'",
+      ].join(' ')
+    );
+  });
+
+  it('combines object muting masks from every muting permission set in a group', async () => {
+    const objectTarget: ValidatedAccessTarget = { type: 'object', targetName: 'Account', sobjectType: 'Account' };
+    const query = stubQuery({
+      'FROM PermissionSetAssignment': [groupAssignment],
+      "AND PermissionSet.Type = 'Muting'": [
+        { PermissionSetGroupId: component.PermissionSetGroupId, PermissionSetId: '0PSMutingA' },
+        { PermissionSetGroupId: component.PermissionSetGroupId, PermissionSetId: '0PSMutingB' },
+      ],
+      'FROM PermissionSetGroupComponent': [
+        { ...component, PermissionSet: { Name: 'Support_Objects', Type: 'Regular' } },
+      ],
+      "ParentId IN ('0PSMutingA','0PSMutingB')": [
+        {
+          ParentId: '0PSMutingA',
+          PermissionsRead: true,
+          PermissionsCreate: false,
+          PermissionsDelete: false,
+          PermissionsViewAllRecords: false,
+          PermissionsModifyAllRecords: false,
+        },
+        {
+          ParentId: '0PSMutingB',
+          PermissionsRead: false,
+          PermissionsCreate: true,
+          PermissionsEdit: true,
+          PermissionsDelete: true,
+          PermissionsViewAllRecords: false,
+          PermissionsModifyAllRecords: false,
+        },
+      ],
+      "ParentId IN ('0PSComponent')": [
+        {
+          ParentId: '0PSComponent',
+          SobjectType: 'Account',
+          PermissionsRead: true,
+          PermissionsCreate: true,
+          PermissionsEdit: true,
+          PermissionsDelete: true,
+          PermissionsViewAllRecords: true,
+          PermissionsModifyAllRecords: true,
+        },
+      ],
+    });
+
+    const result = await resolveReverseAccess({ query } as unknown as Connection, user, objectTarget);
+
+    expect(result.rows).to.have.lengthOf(1);
+    expect(result.rows[0].access).to.deep.equal({
+      kind: 'object',
+      read: false,
+      create: false,
+      edit: false,
+      delete: false,
+      viewAll: true,
+      modifyAll: true,
+    });
+  });
+
+  it('keeps direct object grants unmuted when the user has no permission set groups', async () => {
+    const objectTarget: ValidatedAccessTarget = { type: 'object', targetName: 'Account', sobjectType: 'Account' };
+    const query = stubQuery({
+      'FROM PermissionSetAssignment': [
+        { PermissionSetId: '0PSDirect', PermissionSet: { Name: 'Direct_Objects', Type: 'Regular' } },
+      ],
+      "ParentId IN ('0PSDirect')": [
+        {
+          ParentId: '0PSDirect',
+          SobjectType: 'Account',
+          PermissionsRead: true,
+          PermissionsCreate: false,
+          PermissionsEdit: true,
+          PermissionsDelete: false,
+          PermissionsViewAllRecords: false,
+          PermissionsModifyAllRecords: false,
+        },
+        {
+          ParentId: '0PSDirect',
+          SobjectType: 'Account',
+          PermissionsRead: false,
+          PermissionsCreate: false,
+          PermissionsEdit: false,
+          PermissionsDelete: false,
+          PermissionsViewAllRecords: false,
+          PermissionsModifyAllRecords: false,
+        },
+      ],
+    });
+
+    const result = await resolveReverseAccess({ query } as unknown as Connection, user, objectTarget);
+
+    expect(result.rows).to.have.lengthOf(1);
+    expect(result.rows[0]).to.deep.include({
+      assignmentType: 'PermissionSet',
+      targetName: 'Account',
+      access: {
+        kind: 'object',
+        read: true,
+        create: false,
+        edit: true,
+        delete: false,
+        viewAll: false,
+        modifyAll: false,
+      },
+    });
+    expect(query.callCount).to.equal(2);
+    expect(query.getCalls().some((call) => (call.args[0] as string).includes('Parent.IsOwnedByProfile'))).to.equal(
+      false
+    );
+  });
+
+  it('escapes quote-bearing user and target values and still returns the row', async () => {
+    const query = stubQuery({
+      "AssigneeId = '005O\\'Neil'": [
+        { PermissionSetId: component.PermissionSetId, PermissionSet: { Name: 'Support_Fields', Type: 'Regular' } },
+      ],
+      "SobjectType = 'A\\'B' AND Field = 'A\\'B.C\\'D'": [{ ...fieldGrant, Field: "A'B.C'D" }],
+    });
+
+    const result = await resolveReverseAccess(
+      { query } as unknown as Connection,
+      { ...user, Id: "005O'Neil" },
+      { type: 'field', targetName: "A'B.C'D", sobjectType: "A'B", fieldApiName: "C'D" }
+    );
+
+    expect(result.rows).to.have.length(1);
+  });
 });

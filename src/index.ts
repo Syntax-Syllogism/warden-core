@@ -89,7 +89,17 @@ export {
 } from './shared/output.js';
 export { soqlIn } from './shared/sfUtils.js';
 
-export { access, commandDescriptors, diff, freeze, provision, restore, snapshot, strip, unfreeze } from './useCases.js';
+export {
+  access,
+  commandDescriptors,
+  diff,
+  freeze,
+  provision,
+  restore,
+  snapshot,
+  strip,
+  unfreeze,
+} from './useCases/index.js';
 export {
   accessOptionsSchema,
   diffOptionsSchema,
@@ -135,7 +145,7 @@ export type {
   UseCaseContext,
   WriteUseCase,
 } from './useCase.js';
-export type { FreezePlan, ProvisionPlan, RestorePlan, StripPlan } from './useCases.js';
+export type { FreezePlan, ProvisionPlan, RestorePlan, StripPlan } from './useCases/index.js';
 export type { AccessTargetType, UserAccessResult, UserAccessRow, ValidatedAccessTarget } from './access/types.js';
 export type { AssignmentState } from './lifecycle/assignmentState.js';
 export type {

@@ -1,5 +1,5 @@
 import type { Connection } from '@salesforce/core';
-import { chunkedDml } from '../shared/dml.js';
+import { chunkedDml, onInterrupted } from '../shared/dml.js';
 import { pushErrors, type SaveResult } from '../shared/sfUtils.js';
 import { makeNotice } from './output.js';
 import type { LabelBundle, LifecycleUserResult } from './types.js';
@@ -44,10 +44,9 @@ export const runAssignmentCreates = async (options: {
 }): Promise<void> => {
   const { conn, result, sobject, rows, actionKey, items, beforeWrite } = options;
   if (rows.length === 0) return;
-  const saveResults = await chunkedDml(
-    rows,
-    (chunk, dmlOptions) => conn.sobject(sobject).create(chunk, dmlOptions),
-    beforeWrite
+  const saveResults = await onInterrupted(
+    chunkedDml(rows, (chunk, dmlOptions) => conn.sobject(sobject).create(chunk, dmlOptions), beforeWrite),
+    (completed) => recordAssignmentResults(result, completed, items.slice(0, completed.length), actionKey)
   );
   recordAssignmentResults(result, saveResults, items, actionKey);
 };
@@ -63,10 +62,9 @@ export const runAssignmentDeletes = async (options: {
 }): Promise<void> => {
   const { conn, result, sobject, ids, actionKey, items, beforeWrite } = options;
   if (ids.length === 0) return;
-  const saveResults = await chunkedDml(
-    ids,
-    (chunk, dmlOptions) => conn.sobject(sobject).delete(chunk, dmlOptions),
-    beforeWrite
+  const saveResults = await onInterrupted(
+    chunkedDml(ids, (chunk, dmlOptions) => conn.sobject(sobject).delete(chunk, dmlOptions), beforeWrite),
+    (completed) => recordAssignmentResults(result, completed, items.slice(0, completed.length), actionKey)
   );
   recordAssignmentResults(result, saveResults, items, actionKey);
 };
@@ -80,14 +78,17 @@ export const runRecordUpdate = async (options: {
   beforeWrite?: () => void;
 }): Promise<void> => {
   const { conn, result, sobject, rows, actionKey, beforeWrite } = options;
-  const saveResults = await chunkedDml(
-    rows,
-    (chunk, dmlOptions) => conn.sobject(sobject).update(chunk, dmlOptions),
-    beforeWrite
+  const record = (saveResults: SaveResult[]): void => {
+    if (saveResults.some((saveResult) => saveResult.success)) markSuccess(result, actionKey);
+    if (saveResults.some((saveResult) => !saveResult.success)) {
+      result.status = 'failed';
+      pushErrors(result.errors, saveResults);
+    }
+  };
+  record(
+    await onInterrupted(
+      chunkedDml(rows, (chunk, dmlOptions) => conn.sobject(sobject).update(chunk, dmlOptions), beforeWrite),
+      record
+    )
   );
-  if (saveResults.some((saveResult) => saveResult.success)) markSuccess(result, actionKey);
-  if (saveResults.some((saveResult) => !saveResult.success)) {
-    result.status = 'failed';
-    pushErrors(result.errors, saveResults);
-  }
 };

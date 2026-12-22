@@ -10,7 +10,7 @@ import {
 } from './metadata.js';
 import { combinePsgMuting, loadPsgMuting, type PsgMutingState } from './muting.js';
 import { fieldCsvColumns, enabledCsvColumns, objectCsvColumns, recordTypeCsvColumns, tabCsvColumns } from './output.js';
-import { queryAll, queryAllInChunks, soqlIn } from './soql.js';
+import { esc, queryAll, queryAllInChunks, soqlIn } from './soql.js';
 import { resultFor, type PermissionSetParent } from './assignees.js';
 import type {
   AccessTargetType,
@@ -137,7 +137,7 @@ async function collectGrantContext(
     [
       'SELECT PermissionSetId, PermissionSet.Name, PermissionSet.Label, PermissionSet.IsOwnedByProfile, PermissionSet.ProfileId, PermissionSet.Profile.Name, PermissionSet.Type, PermissionSetGroupId, PermissionSetGroup.DeveloperName, PermissionSetGroup.MasterLabel',
       'FROM PermissionSetAssignment',
-      `WHERE AssigneeId = '${userId}'`,
+      `WHERE AssigneeId = '${esc(userId)}'`,
     ].join(' ')
   );
   const sourcesByPermissionSetId = new Map<string, GrantSource[]>();
@@ -284,8 +284,8 @@ const fieldMuting = async (
         'FROM FieldPermissions',
         'WHERE Parent.IsOwnedByProfile = false',
         `AND ParentId IN (${soqlIn(chunk)})`,
-        `AND SobjectType = '${target.sobjectType ?? ''}'`,
-        ...(target.fieldApiName ? [`AND Field = '${target.sobjectType ?? ''}.${target.fieldApiName}'`] : []),
+        `AND SobjectType = '${esc(target.sobjectType ?? '')}'`,
+        ...(target.fieldApiName ? [`AND Field = '${esc(target.sobjectType ?? '')}.${esc(target.fieldApiName)}'`] : []),
       ].join(' ')
     );
     const masksByPermissionSetId = new Map<string, FieldMutingMask>();
@@ -310,7 +310,7 @@ const objectMuting = async (
         'FROM ObjectPermissions',
         'WHERE Parent.IsOwnedByProfile = false',
         `AND ParentId IN (${soqlIn(chunk)})`,
-        `AND SobjectType = '${target.sobjectType ?? ''}'`,
+        `AND SobjectType = '${esc(target.sobjectType ?? '')}'`,
       ].join(' ')
     );
     return new Map(rows.map((row) => [row.ParentId, toObjectAccess(row)]));
@@ -444,8 +444,8 @@ async function resolveReverse(
         'SELECT ParentId, SobjectType, Field, PermissionsRead, PermissionsEdit',
         'FROM FieldPermissions',
         `WHERE ParentId IN (${soqlIn(chunk)})`,
-        `AND SobjectType = '${target.sobjectType ?? ''}'`,
-        ...(target.fieldApiName ? [`AND Field = '${target.sobjectType ?? ''}.${target.fieldApiName}'`] : []),
+        `AND SobjectType = '${esc(target.sobjectType ?? '')}'`,
+        ...(target.fieldApiName ? [`AND Field = '${esc(target.sobjectType ?? '')}.${esc(target.fieldApiName)}'`] : []),
         "AND Parent.Type != 'Muting'",
       ].join(' ')
     );
@@ -489,7 +489,7 @@ async function resolveReverse(
         'SELECT ParentId, SobjectType, PermissionsRead, PermissionsCreate, PermissionsEdit, PermissionsDelete, PermissionsViewAllRecords, PermissionsModifyAllRecords',
         'FROM ObjectPermissions',
         `WHERE ParentId IN (${soqlIn(chunk)})`,
-        `AND SobjectType = '${target.sobjectType ?? ''}'`,
+        `AND SobjectType = '${esc(target.sobjectType ?? '')}'`,
         "AND Parent.Type != 'Muting'",
       ].join(' ')
     );
@@ -550,8 +550,8 @@ async function resolveReverse(
         'SELECT ParentId',
         'FROM SetupEntityAccess',
         `WHERE ParentId IN (${soqlIn(chunk)})`,
-        `AND SetupEntityType = '${setupEntityType}'`,
-        `AND SetupEntityId = '${target.setupEntityId ?? ''}'`,
+        `AND SetupEntityType = '${esc(setupEntityType)}'`,
+        `AND SetupEntityId = '${esc(target.setupEntityId ?? '')}'`,
       ].join(' ')
     );
     for (const grant of grants) {
@@ -569,7 +569,7 @@ async function resolveReverse(
         'SELECT ParentId, Name, Visibility',
         'FROM PermissionSetTabSetting',
         `WHERE ParentId IN (${soqlIn(chunk)})`,
-        `AND Name = '${target.targetName}'`,
+        `AND Name = '${esc(target.targetName)}'`,
         "AND Visibility != 'Hidden'",
       ].join(' ')
     );

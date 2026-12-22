@@ -1,6 +1,9 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { chunkedDml } from '../../src/shared/dml.js';
+import { WardenError } from '../../src/errors.js';
+import { runAssignmentCreates, runRecordUpdate } from '../../src/lifecycle/dmlRunner.js';
+import type { LifecycleUserResult } from '../../src/lifecycle/types.js';
+import { chunkedDml, withErrorData } from '../../src/shared/dml.js';
 import type { SaveResult } from '../../src/shared/sfUtils.js';
 
 describe('chunked DML', () => {
@@ -46,5 +49,103 @@ describe('chunked DML', () => {
       expect(error).to.have.property('code', 'cancelled');
     }
     expect(write.callCount).to.equal(1);
+  });
+
+  const rows = Array.from({ length: 201 }, (_, index) => String(index));
+  const succeed = (chunk: string[]): SaveResult[] => chunk.map((id) => ({ success: true, id, errors: [] }));
+  const failingSecondChunk = (error: Error) =>
+    sinon
+      .stub<[string[], { allOrNone: false }], Promise<SaveResult[]>>()
+      .onFirstCall()
+      .callsFake(async (chunk) => succeed(chunk))
+      .onSecondCall()
+      .rejects(error);
+  const rejection = async (promise: Promise<unknown>): Promise<unknown> =>
+    promise.then(
+      () => expect.fail('Expected rejection'),
+      (error: unknown) => error
+    );
+
+  it('attaches completed results when a later write throws', async () => {
+    const cause = new Error('socket hang up');
+    const error = await rejection(chunkedDml(rows, failingSecondChunk(cause)));
+
+    expect(error).to.be.instanceOf(WardenError);
+    expect(error).to.include({ code: 'dml-failed', message: 'socket hang up', cause });
+    expect((error as WardenError).data).to.deep.equal({ completedResults: succeed(rows.slice(0, 200)) });
+  });
+
+  it('keeps the code and data of a WardenError thrown by a later write', async () => {
+    const cause = new WardenError('query-error', 'Rejected.', { detail: 'kept' });
+    const error = await rejection(chunkedDml(rows, failingSecondChunk(cause)));
+
+    expect(error).to.include({ code: 'query-error', message: 'Rejected.', cause });
+    expect((error as WardenError).data).to.deep.equal({
+      detail: 'kept',
+      completedResults: succeed(rows.slice(0, 200)),
+    });
+  });
+
+  it('rethrows unchanged when the first write throws', async () => {
+    const cause = new Error('down');
+    expect(await rejection(chunkedDml(rows, sinon.stub().rejects(cause)))).to.equal(cause);
+  });
+
+  const lifecycleResult = (): LifecycleUserResult => ({
+    key: 'alice',
+    status: 'unchanged',
+    actions: [],
+    skipped: [],
+    warnings: [],
+    errors: [],
+  });
+
+  it('records the completed rows of an interrupted assignment create on the user result', async () => {
+    const result = lifecycleResult();
+    const create = failingSecondChunk(new Error('down'));
+    const conn = { sobject: () => ({ create }) } as never;
+
+    await rejection(
+      runAssignmentCreates({
+        conn,
+        sobject: 'PermissionSetAssignment',
+        rows: rows.map((PermissionSetId) => ({ PermissionSetId })),
+        items: rows.map((id) => ({ id })),
+        actionKey: 'assignedPermissionSet',
+        result,
+      })
+    );
+
+    expect(result.status).to.equal('changed');
+    expect(result.actions.map((action) => [action.key, action.count])).to.deep.equal([['assignedPermissionSet', 200]]);
+    expect(result.errors).to.deep.equal([]);
+  });
+
+  it('records the completed rows of an interrupted record update on the user result', async () => {
+    const result = lifecycleResult();
+    const update = failingSecondChunk(new Error('down'));
+    const conn = { sobject: () => ({ update }) } as never;
+
+    await rejection(
+      runRecordUpdate({
+        conn,
+        sobject: 'UserLogin',
+        rows: rows.map((Id) => ({ Id })),
+        actionKey: 'unfrozen',
+        result,
+      })
+    );
+
+    expect(result.status).to.equal('changed');
+    expect(result.actions.map((action) => action.key)).to.deep.equal(['unfrozen']);
+  });
+
+  it('keeps the message of a structurally recognized WardenError', () => {
+    const foreign = { name: 'WardenError', code: 'query-error', message: 'Rejected.', data: { detail: 'kept' } };
+
+    const wrapped = withErrorData(foreign, { extra: true });
+
+    expect(wrapped).to.include({ code: 'query-error', message: 'Rejected.', cause: foreign });
+    expect(wrapped.data).to.deep.equal({ detail: 'kept', extra: true });
   });
 });

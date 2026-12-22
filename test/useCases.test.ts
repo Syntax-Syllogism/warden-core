@@ -19,6 +19,8 @@ import {
   uiHints,
   unfreeze,
   type FreezePlan,
+  type LifecycleResult,
+  type ProvisionResult,
   type ProvisionPlan,
   type RestorePlan,
   type StripPlan,
@@ -652,6 +654,52 @@ describe('command use cases', () => {
     });
   }
 
+  for (const legacy of [false, true]) {
+    it(`batches assignment state for provision preview and live execution (${
+      legacy ? 'legacy' : 'callable'
+    })`, async () => {
+      const users = Array.from({ length: 3 }, (_, index) => ({
+        Id: `005existing${index}`,
+        Username: `user${index}@example.test`,
+        IsActive: true,
+      }));
+      const query = sinon.stub().callsFake(async (soql: string) => {
+        if (soql.includes('FROM User WHERE')) return { records: users };
+        if (soql.includes('FROM Profile WHERE')) return { records: [{ Id: '00e000000000001' }] };
+        return { records: [] };
+      });
+      const update = sinon
+        .stub()
+        .callsFake(async (rows: Array<{ Id: string }>) => rows.map(({ Id }) => ({ id: Id, success: true })));
+      const sobject = sinon.stub().returns({ update });
+      const conn = { query, sobject, describe: sinon.stub().resolves({ fields: userFields }) } as never;
+      const options = {
+        usersDoc: {
+          users: users.map(({ Username }) => ({ Username, match: 'Username', personas: ['baseline'] })),
+        },
+        personasDoc: { personas: { baseline: { profile: '00e000000000001', permissionSetMode: 'sync' } } },
+        fuzzyUsername: false,
+      };
+      const assignmentQueries = () =>
+        query.args
+          .map(([soql]) => soql as string)
+          .filter((soql) => soql.includes('FROM PermissionSetAssignment ') || soql.includes('FROM GroupMember '));
+
+      const plan = legacy ? undefined : await provision.plan(conn, options);
+      if (!plan) await new ProvisionUserUseCase().execute({ connection: conn, ...options, dryRun: true });
+      expect(assignmentQueries()).to.have.length(2);
+
+      query.resetHistory();
+      if (plan) await provision.apply(conn, plan);
+      else await new ProvisionUserUseCase().execute({ connection: conn, ...options, dryRun: false });
+
+      expect(assignmentQueries()).to.have.length(2);
+      for (const soql of assignmentQueries()) {
+        expect(soql).to.contain("IN ('005existing0','005existing1','005existing2')");
+      }
+    });
+  }
+
   for (const cleanupOnFailure of [true, false, undefined]) {
     it(`cleans failed User saves only when opted in (${cleanupOnFailure})`, async () => {
       const plan = await provision.plan(lifecycleConnection(), {
@@ -919,7 +967,187 @@ describe('command use cases', () => {
       expect((error as WardenError).code).to.equal('cancelled');
       expect(update.calledOnce).to.equal(true);
       expect(sobject.withArgs('UserLogin').called).to.equal(false);
+      const { partialResult } = (error as WardenError).data as { partialResult: ProvisionResult };
+      expect(partialResult.users).to.have.length(1);
+      expect(partialResult.users[0]).to.include({ id: '005user', status: 'failed' });
+      expect(partialResult.users[0].errors).to.deep.equal(['Operation cancelled.']);
+      expect(partialResult.summary.failed).to.equal(1);
     }
+  });
+
+  it('keeps created users and cleans up after a cancellation between bulk create batches', async () => {
+    const plan = await provision.plan(lifecycleConnection(), {
+      usersDoc: provisionDocument,
+      fuzzyUsername: false,
+      cleanupOnFailure: true,
+    });
+    const [template] = plan.plans;
+    delete template.existing;
+    plan.plans = Array.from({ length: 201 }, (_, order) => ({
+      ...structuredClone(template),
+      planId: `plan${order}`,
+      order,
+      relatedPlans: [
+        {
+          relationship: 'contact',
+          phase: 'before' as const,
+          sobject: 'Contact',
+          matchField: 'External_Id__c',
+          fields: { External_Id__c: `user${order}` },
+          pendingUserIdFields: [],
+          mode: 'sync' as const,
+          status: 'planned' as const,
+          errors: [],
+          linkUser: { userField: 'ContactId', fromRelatedField: 'Id' },
+        },
+      ],
+    }));
+    const controller = new AbortController();
+    let contacts = 0;
+    const createContacts = sinon.spy(async (rows: unknown[]) =>
+      rows.map(() => ({ success: true, id: `003${contacts++}`, errors: [] }))
+    );
+    const deleteContacts = sinon.spy(async (ids: string[]) => ids.map((id) => ({ success: true, id, errors: [] })));
+    const createUsers = sinon.spy(async (rows: unknown[]) => {
+      controller.abort();
+      return rows.map((_, index) => ({ success: true, id: `005${index}`, errors: [] }));
+    });
+    const sobject = sinon
+      .stub()
+      .callsFake((name: string) =>
+        name === 'Contact' ? { create: createContacts, delete: deleteContacts } : { create: createUsers }
+      );
+
+    const error = await provision.apply({ sobject } as never, plan, { signal: controller.signal }).then(
+      () => undefined,
+      (thrown: unknown) => thrown as WardenError
+    );
+
+    expect(error).to.include({ code: 'cancelled' });
+    expect(createUsers.callCount).to.equal(1);
+    const { partialResult, completedResults } = error?.data as {
+      partialResult: ProvisionResult;
+      completedResults: unknown[];
+    };
+    expect(completedResults).to.have.length(200);
+    expect(partialResult.users).to.have.length(201);
+    expect(partialResult.users[0].id).to.equal('0050');
+    expect(partialResult.users[199].id).to.equal('005199');
+    expect(partialResult.users[200].id).to.equal(undefined);
+    expect(partialResult.summary.failed).to.equal(201);
+    expect(deleteContacts.calledOnceWith(['003200'])).to.equal(true);
+    expect(sobject.calledWith('UserLogin')).to.equal(false);
+  });
+
+  it('keeps records a User may link to when its create request threw', async () => {
+    const plan = await provision.plan(lifecycleConnection(), {
+      usersDoc: provisionDocument,
+      fuzzyUsername: false,
+      cleanupOnFailure: true,
+    });
+    const [template] = plan.plans;
+    delete template.existing;
+    template.target.ContactId = 'pending';
+    plan.plans = Array.from({ length: 401 }, (_, order) => ({
+      ...structuredClone(template),
+      planId: `plan${order}`,
+      order,
+      relatedPlans: [
+        {
+          relationship: 'contact',
+          phase: 'before' as const,
+          sobject: 'Contact',
+          matchField: 'External_Id__c',
+          fields: { External_Id__c: `user${order}` },
+          pendingUserIdFields: [],
+          mode: 'sync' as const,
+          status: 'planned' as const,
+          errors: [],
+          linkUser: { userField: 'ContactId', fromRelatedField: 'Id' },
+        },
+      ],
+    }));
+    let contacts = 0;
+    const createContacts = async (rows: unknown[]) =>
+      rows.map(() => ({ success: true, id: `003${contacts++}`, errors: [] }));
+    const deleteContacts = sinon.spy(async (ids: string[]) => ids.map((id) => ({ success: true, id, errors: [] })));
+    const createUsers = sinon
+      .stub()
+      .onFirstCall()
+      .callsFake(async (rows: unknown[]) => rows.map((_, index) => ({ success: true, id: `005${index}`, errors: [] })))
+      .onSecondCall()
+      .rejects(new Error('socket hang up'));
+    const sobject = sinon
+      .stub()
+      .callsFake((name: string) =>
+        name === 'Contact' ? { create: createContacts, delete: deleteContacts } : { create: createUsers }
+      );
+
+    const error = await provision.apply({ sobject } as never, plan).then(
+      () => undefined,
+      (thrown: unknown) => thrown as WardenError
+    );
+
+    expect(error).to.include({ code: 'dml-failed' });
+    // Rows 200-399 were in the request that threw; only row 400 was never sent.
+    expect(deleteContacts.calledOnceWith(['003400'])).to.equal(true);
+  });
+
+  it('reports the partial result when a follow-up read throws after users were saved', async () => {
+    const plan = await provision.plan(lifecycleConnection(), {
+      usersDoc: provisionDocument,
+      fuzzyUsername: false,
+    });
+    const cause = new Error('socket hang up');
+    const conn = {
+      query: sinon.stub().rejects(cause),
+      sobject: sinon.stub().returns({ update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) }),
+    };
+
+    const error = await provision.apply(conn as never, plan).then(
+      () => undefined,
+      (thrown: unknown) => thrown as WardenError
+    );
+
+    expect(error).to.include({ code: 'dml-failed', cause });
+    const { partialResult } = error?.data as { partialResult: ProvisionResult };
+    expect(partialResult.users[0]).to.include({ id: '005user', status: 'failed' });
+    expect(partialResult.users[0].errors).to.deep.equal(['socket hang up']);
+  });
+
+  it('throws the partial result from ProvisionUserUseCase when a later User batch throws', async () => {
+    const usernames = Array.from({ length: 201 }, (_, index) => `user${index}@example.test`);
+    const conn = lifecycleConnection(
+      usernames.map((Username, index) => ({ Id: `005${index}`, IsActive: true, Username }))
+    ) as { sobject: sinon.SinonStub };
+    const cause = new Error('socket hang up');
+    const update = sinon
+      .stub()
+      .onFirstCall()
+      .callsFake(async (rows: Array<{ Id: string }>) => rows.map(({ Id }) => ({ success: true, id: Id, errors: [] })))
+      .onSecondCall()
+      .rejects(cause);
+    conn.sobject = sinon.stub().returns({ update });
+
+    const error = await new ProvisionUserUseCase()
+      .execute({
+        connection: conn as never,
+        usersDoc: { users: usernames.map((Username) => ({ Username, match: 'Username' })) },
+        personasSupplied: false,
+        fuzzyUsername: false,
+        dryRun: false,
+      })
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown as WardenError
+      );
+
+    expect(error).to.include({ code: 'dml-failed' });
+    expect((error?.cause as Error).cause).to.equal(cause);
+    const { partialResult } = error?.data as { partialResult: ProvisionResult };
+    expect(partialResult.users).to.have.length(201);
+    expect(partialResult.users[0]).to.include({ id: '0050', status: 'failed' });
+    expect(partialResult.users[200].errors).to.deep.equal(['socket hang up']);
   });
 
   it('exposes license shortfalls on the plan without interrupting planning', async () => {
@@ -969,6 +1197,30 @@ describe('command use cases', () => {
     expect(result.users[0].status).to.equal('created');
     expect(result).not.to.have.property('licenses');
   });
+
+  for (const legacy of [false, true]) {
+    it(`keeps each entry point's lookup concurrency (${legacy ? 'legacy' : 'callable'})`, async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const query = sinon.stub().callsFake(async (soql: string) => {
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
+        await new Promise((resolve) => setImmediate(resolve));
+        inFlight -= 1;
+        return { records: soql.includes('FROM Profile WHERE') ? [{ Id: '00e000000000001' }] : [] };
+      });
+      const conn = { query, describe: sinon.stub().resolves({ fields: userFields }) } as never;
+      const options = {
+        usersDoc: { users: [{ Username: 'a@example.test', match: 'Username', personas: ['baseline'] }] },
+        personasDoc: { personas: { baseline: { profile: '00e000000000001' } } },
+        fuzzyUsername: false,
+      };
+
+      if (legacy) await new ProvisionUserUseCase().execute({ connection: conn, ...options, dryRun: true });
+      else await provision.plan(conn, options);
+
+      expect(maxInFlight > 1).to.equal(legacy);
+    });
+  }
 
   for (const dryRun of [true, false]) {
     it(`matches legacy provision JSON results (${dryRun ? 'dry run' : 'live'})`, async () => {
@@ -1257,6 +1509,9 @@ describe('command use cases', () => {
     } catch (error) {
       expect((error as WardenError).code).to.equal('cancelled');
       expect(update.calledOnce).to.equal(true);
+      const { partialResult } = (error as WardenError).data as { partialResult: LifecycleResult };
+      expect(partialResult.users).to.have.length(1);
+      expect(partialResult.users[0].actions).to.deep.equal([{ key: 'activated' }]);
     }
   });
 

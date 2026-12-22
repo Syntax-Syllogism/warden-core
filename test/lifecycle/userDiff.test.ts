@@ -1,7 +1,7 @@
 import type { Connection } from '@salesforce/core';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { executeUserToUserDiff, partitionIds } from '../../src/lifecycle/userDiff.js';
+import { executePersonaDiff, executeUserToUserDiff, partitionIds } from '../../src/lifecycle/userDiff.js';
 
 describe('partitionIds', () => {
   const current = ['0PSShared', '0PSExtraZ', '0PSExtraA', '0PSExtraA'];
@@ -70,6 +70,171 @@ describe('executeUserToUserDiff', () => {
     ).to.have.deep.members([
       { category: 'profile', kind: 'profile', valueBefore: '00eCurrent', valueAfter: '00eIntended' },
       { category: 'role', kind: 'role', valueBefore: '00ECurrent', valueAfter: '00EIntended' },
+    ]);
+  });
+});
+
+describe('executePersonaDiff', () => {
+  it('reports missing users as would-create with resolved profile, role, and assignments', async () => {
+    const describe = sinon.stub().callsFake(async (sobject: string) => {
+      if (sobject !== 'User') throw new Error(`Unexpected describe: ${sobject}`);
+      return {
+        name: 'User',
+        queryable: true,
+        fields: [
+          { name: 'Username', createable: true, updateable: true, filterable: true, type: 'string' },
+          { name: 'FirstName', createable: true, updateable: true, filterable: true, type: 'string' },
+          { name: 'LastName', createable: true, updateable: true, filterable: true, type: 'string' },
+          { name: 'Email', createable: true, updateable: true, filterable: true, type: 'email' },
+          { name: 'ProfileId', createable: true, updateable: true, filterable: true, type: 'reference' },
+          { name: 'UserRoleId', createable: true, updateable: true, filterable: true, type: 'reference' },
+        ],
+        recordTypeInfos: [],
+      };
+    });
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes('FROM Profile WHERE')) {
+        return { done: true, records: [{ Id: '00e000000000001AAA', Name: 'Standard User' }] };
+      }
+      if (soql.includes('FROM UserRole WHERE')) {
+        return { done: true, records: [{ Id: '00E000000000001AAA', DeveloperName: 'CEO', Name: 'CEO' }] };
+      }
+      if (soql.includes('FROM PermissionSet WHERE')) {
+        return {
+          done: true,
+          records: [{ Id: '0PS000000000001AAA', Name: 'CRM_User', Label: 'CRM User' }],
+        };
+      }
+      if (soql.includes('FROM PermissionSetGroup WHERE')) {
+        return {
+          done: true,
+          records: [{ Id: '0PG000000000001AAA', DeveloperName: 'Sales_Cloud', MasterLabel: 'Sales Cloud' }],
+        };
+      }
+      if (soql.includes('FROM Group WHERE') && soql.includes("Type = 'Regular'")) {
+        return {
+          done: true,
+          records: [{ Id: '00G000000000001AAA', DeveloperName: 'All_Employees', Name: 'All Employees' }],
+        };
+      }
+      if (soql.includes('FROM Group WHERE') && soql.includes("Type = 'Queue'")) {
+        return {
+          done: true,
+          records: [{ Id: '00G000000000002AAA', DeveloperName: 'Support_Queue', Name: 'Support Queue' }],
+        };
+      }
+      return { done: true, records: [] };
+    });
+
+    const result = await executePersonaDiff({
+      connection: { describe, query } as unknown as Connection,
+      usersDoc: {
+        users: [
+          {
+            Username: 'jane.doe@example.com',
+            FirstName: 'Jane',
+            LastName: 'Doe',
+            personas: ['Standard'],
+          },
+          {
+            Username: 'solo@example.com',
+            LastName: 'Solo',
+            personas: ['Standard'],
+          },
+          {
+            Username: 'empty@example.com',
+            FirstName: '',
+            LastName: 'Blank',
+            personas: ['Standard'],
+          },
+        ],
+      },
+      personasDoc: {
+        personas: {
+          Standard: {
+            profile: 'Standard User',
+            role: 'CEO',
+            permissionSets: ['CRM_User'],
+            permissionSetGroups: ['Sales_Cloud'],
+            publicGroups: ['All_Employees'],
+            queues: ['Support_Queue'],
+          },
+        },
+      },
+    });
+
+    expect(result.summary).to.deep.equal({ total: 3, compared: 0, wouldCreate: 3, failed: 0, changed: 3 });
+    expect(result.warnings).to.deep.equal([]);
+    expect(result.users).to.deep.equal([
+      {
+        key: 'jane.doe@example.com',
+        userName: 'Jane Doe',
+        username: 'jane.doe@example.com',
+        personas: ['Standard'],
+        matchedBy: null,
+        status: 'would-create',
+        profile: { current: null, intended: '00e000000000001AAA', matches: false },
+        role: { current: null, intended: '00E000000000001AAA', matches: false },
+        assignments: {
+          permissionSets: { adds: ['0PS000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          permissionSetGroups: {
+            adds: ['0PG000000000001AAA'],
+            removes: [],
+            inBoth: [],
+            onlyInOrg: [],
+            mode: 'additive',
+          },
+          publicGroups: { adds: ['00G000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          queues: { adds: ['00G000000000002AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+        },
+        errors: [],
+      },
+      {
+        key: 'solo@example.com',
+        userName: 'Solo',
+        username: 'solo@example.com',
+        personas: ['Standard'],
+        matchedBy: null,
+        status: 'would-create',
+        profile: { current: null, intended: '00e000000000001AAA', matches: false },
+        role: { current: null, intended: '00E000000000001AAA', matches: false },
+        assignments: {
+          permissionSets: { adds: ['0PS000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          permissionSetGroups: {
+            adds: ['0PG000000000001AAA'],
+            removes: [],
+            inBoth: [],
+            onlyInOrg: [],
+            mode: 'additive',
+          },
+          publicGroups: { adds: ['00G000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          queues: { adds: ['00G000000000002AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+        },
+        errors: [],
+      },
+      {
+        key: 'empty@example.com',
+        userName: 'Blank',
+        username: 'empty@example.com',
+        personas: ['Standard'],
+        matchedBy: null,
+        status: 'would-create',
+        profile: { current: null, intended: '00e000000000001AAA', matches: false },
+        role: { current: null, intended: '00E000000000001AAA', matches: false },
+        assignments: {
+          permissionSets: { adds: ['0PS000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          permissionSetGroups: {
+            adds: ['0PG000000000001AAA'],
+            removes: [],
+            inBoth: [],
+            onlyInOrg: [],
+            mode: 'additive',
+          },
+          publicGroups: { adds: ['00G000000000001AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+          queues: { adds: ['00G000000000002AAA'], removes: [], inBoth: [], onlyInOrg: [], mode: 'additive' },
+        },
+        errors: [],
+      },
     ]);
   });
 });

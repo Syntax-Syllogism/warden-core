@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [0.9.0] - 2026-12-22
+
+### Changed
+- Provisioning reads user assignment state in batches rather than one lookup at a time
+- Provisioning plans are consolidated into a single code path shared by provisioning commands
+- Interrupted apply operations keep the partial results they had already produced
+
+### Security
+- Access queries escape values embedded in SOQL literals to prevent query injection
+
 ## [0.8.1] - 2026-12-15
 
 ### Changed

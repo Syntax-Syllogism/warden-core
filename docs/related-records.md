@@ -159,7 +159,10 @@ most 200 ids per sObject with `allOrNone: false`. Cleanup appends `deleted`
 `users[].relatedRecords` history. Original failures and summary counters remain
 unchanged; ownership tracking stays internal and CSV columns do not change.
 
-Cleanup does not run for provisioning that crashes or is interrupted before
-the cleanup stage. The callable `provision.apply()` checks cancellation before
-entering cleanup; once cleanup starts, it finishes best-effort.
+Cleanup also runs after a cancellation or a thrown write, once a related record
+or User save has been confirmed, including a stop during the before-phase
+related writes or before the first User create. `provision.apply()` then removes
+eligible records for the users that failed and reports them in the error's
+`data.partialResult`. Cleanup does not run when the process crashes before the
+cleanup stage. Once cleanup starts, it finishes best-effort.
 Delete failures are recorded without retry, including transport failures.

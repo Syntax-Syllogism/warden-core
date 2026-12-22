@@ -36,11 +36,40 @@ eligibility, deletion order, and result reporting. Related-record failures do
 not roll back an already-saved User; they are attached to that user's result.
 Results are restored to input order even though work is batched concurrently.
 
-Frozen UserLogin state is read in batches of 100 user ids rather than once per
-user. The dry-run pass loads it once before planning, which produces the
-`wouldUnfreeze` action. Apply loads it once after User saves and before the
-per-user post-save stage that unfreezes those logins. `ProvisionUserUseCase.execute`
-follows the same pattern for its dry-run and live paths.
+Current state is loaded in batches of 100 user ids rather than once per user:
+frozen UserLogin rows, and for existing users whose persona has assignment
+intent, PermissionSetAssignment and GroupMember rows. The dry-run preview loads
+this state once before planning, which produces the `wouldUnfreeze` and
+assignment actions. Apply loads it once after User saves and before the
+per-user post-save stage. Each load has at most 4 chunk queries in flight,
+shared across its row types (`ASSIGNMENT_QUERY_CONCURRENCY`). A second plan row for the same user queries again
+after the first has written, so it does not diff against stale rows. Dry-run
+previews of `provision.plan()` and `ProvisionUserUseCase.execute` plan at most
+10 users at a time (`USER_PROCESS_CONCURRENCY`), in input order.
+
+## Implementation layout
+
+The planning stages are shared by both entry points, so changes to validation,
+lookups, or plan building belong in one place:
+
+- `src/provisioning/provisionStages.ts` validates the definitions, runs the
+  reference, existing-user, and related-preflight lookups, and builds the plans.
+  `provision.plan()` (`src/useCases/provision.ts`) and
+  `ProvisionUserUseCase.execute` both call it. The lookups run one after another
+  for `provision.plan()` and concurrently for `ProvisionUserUseCase.execute`
+  (`concurrentLookups`).
+- `src/provisioning/provisionWrites.ts` (`runProvisionWrites`) performs the live
+  writes for `provision.apply()` (`src/useCases/provisionApply.ts`, which runs
+  per-user post-save work one user at a time) and for live
+  `ProvisionUserUseCase.execute` runs (up to `USER_PROCESS_CONCURRENCY` users at
+  a time).
+- `src/provisioning/userSave.ts` holds the User, assignment, and UserLogin DML,
+  the batched state reads, and the bounded dry-run preview.
+- The entry points keep their own definition loading, result shaping, and
+  summaries. `provision.plan()` always calculates license usage;
+  `ProvisionUserUseCase.execute` does so only in dry-run mode, so its live
+  summary has no planned license shortfalls. Keep the existing parity tests in
+  `test/useCases.test.ts` green when changing either path.
 
 ## User and persona documents
 

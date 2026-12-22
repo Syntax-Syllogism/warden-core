@@ -1,51 +1,31 @@
 import type { Connection } from '@salesforce/core';
-import { runBatches } from '../shared/sfUtils.js';
-import { resolveExistingUsers, usableMatchValue, type ExistingUser } from '../matching/index.js';
 export type { ExistingUser } from '../matching/index.js';
 import type { CsvRowInfo } from '../shared/csv.js';
 import { describeUserFields, type SobjectDescribeCache } from '../shared/userFields.js';
-import { assertValidRelatedCatalog } from '../relatedRecords/catalog.js';
-import { cleanupProvisionFailures, publicRelatedResults } from '../relatedRecords/cleanup.js';
-import { applyRelatedPhase, applyBeforeUserSaves } from '../relatedRecords/apply.js';
-import { buildRelatedPlans, warnRelatedProfileLicenses } from '../relatedRecords/plan.js';
-import { emptyPreflightResult, runRelatedPreflight, type RelatedPreflightResult } from '../relatedRecords/preflight.js';
-import type { RelatedCatalog, RelatedRecordPlan } from '../relatedRecords/types.js';
-import {
-  CanonicalizedUser,
-  deriveMyDomain,
-  PersonaDefinition,
-  UserFieldMeta,
-  validateAndCanonicalizeUsers,
-  validateExternalIdFieldForFlag,
-  validatePersonaModes,
-} from './planner.js';
+import { publicRelatedResults } from '../relatedRecords/cleanup.js';
+import { withErrorData } from '../shared/dml.js';
+import type { UserFieldMeta } from './planner.js';
 import {
   loadValidatedDefinitions,
   type DefinitionMessages,
   type ProvisionDefinitionDocuments,
 } from './definitionReader.js';
 import { calculateUserLicenseUsage, type PermissionSetLicenseSummary, type UserLicenseUsage } from './licenseUsage.js';
-import { resolveReferences } from './referenceResolution.js';
 import type { ResolvedRefs } from './assignmentPlan.js';
 import { provisioningMessage } from './messages.js';
 import {
   appendCrossReferenceCandidates,
-  buildUserPlans,
-  identityFromTarget,
   summarize,
-  toUserResult,
   type OrderedUserResult,
+  type UserPlan,
   type UserResult,
 } from './userPlan.js';
-import {
-  applySavedPlan,
-  executeBulkUserSaves,
-  loadFrozenLoginIdsByUser,
-  markRelatedUnapplied,
-  planDryRunResult,
-} from './userSave.js';
+import { planDryRunResults, USER_PROCESS_CONCURRENCY } from './userSave.js';
+import { runProvisionWrites } from './provisionWrites.js';
+import { runProvisioningStages } from './provisionStages.js';
 export type { OrderedUserResult, UserPlan, UserResult } from './userPlan.js';
 export type { PermissionSetLicenseSummary, UserLicenseUsage } from './licenseUsage.js';
+export { getExistingUsers, validationResultsFor, type ExistingUserMatchOptions } from './provisionStages.js';
 
 const provisionDefinitionMessages: DefinitionMessages = {
   invalidPersonaDefinition: () => provisioningMessage('errorInvalidPersonaDefinition'),
@@ -63,28 +43,7 @@ export type ProvisionResult = {
   licenses?: UserLicenseUsage[];
   permissionSetLicenses?: PermissionSetLicenseSummary;
 };
-const USER_PROCESS_CONCURRENCY = 10;
 
-export type ExistingUserMatchOptions = {
-  defaultExternalIdField?: string;
-  defaultFuzzyUsername?: boolean;
-  fieldMap: Map<string, UserFieldMeta>;
-};
-export const getExistingUsers = async (
-  conn: Connection,
-  users: CanonicalizedUser[],
-  options: ExistingUserMatchOptions
-): Promise<{ existingByField: Map<string, Map<string, ExistingUser>>; duplicates: Set<string> }> => {
-  const requests = users.flatMap((user) => {
-    const field = user.matchField ?? options.defaultExternalIdField;
-    const value = field ? usableMatchValue(user.fields[field]) : null;
-    return field && value !== null
-      ? [{ field, value, fuzzy: field === 'Username' && (user.fuzzyUsername ?? options.defaultFuzzyUsername ?? false) }]
-      : [];
-  });
-  const { existingByField, duplicates } = await resolveExistingUsers(conn, requests, options.fieldMap);
-  return { existingByField, duplicates };
-};
 export type ProvisionUserRequest = {
   connection: Connection;
   usersDoc?: JsonRecord;
@@ -101,8 +60,6 @@ export type ProvisionUserRequest = {
   relatedDoc?: JsonRecord;
   relatedPath?: string;
 };
-const message = provisioningMessage;
-
 const loadAndValidate = async (
   request: ProvisionUserRequest,
   describeCache: SobjectDescribeCache
@@ -118,29 +75,6 @@ const loadAndValidate = async (
   const definitions = await loadValidatedDefinitions(request, fieldMap, provisionDefinitionMessages);
   return { fieldMap, definitions };
 };
-
-export const validationResultsFor = (
-  validationFailureUsers: Array<{ user: CanonicalizedUser; order: number }>
-): OrderedUserResult[] =>
-  validationFailureUsers.map(({ user, order }) => {
-    const matchedBy = user.matchField ?? null;
-    const matchValue = matchedBy ? usableMatchValue(user.fields[matchedBy]) : null;
-    return {
-      planId: `${order}:${user.inputKey}:${user.personas.join('+')}:validation`,
-      order,
-      key: user.inputKey,
-      ...identityFromTarget(user.fields),
-      personas: user.personas,
-      matchedBy,
-      matchValue,
-      // These users never reached matching, so nothing was matched.
-      matched: false,
-      status: 'failed',
-      actions: [],
-      errors: (user.validationErrors ?? []).map((error) => message(error.code, error.messageArgs)),
-      source: user.source,
-    };
-  });
 
 const assembleResult = (
   resultsWithOrder: OrderedUserResult[],
@@ -178,95 +112,25 @@ const assembleResult = (
   return result;
 };
 
-const selectedRelationships = (validUsers: Array<{ user: CanonicalizedUser }>): string[] => [
-  ...new Set(validUsers.flatMap(({ user }) => user.related ?? [])),
-];
-
-const loadRelatedCatalog = (
-  definitions: ProvisionDefinitionDocuments,
-  fieldMap: Map<string, UserFieldMeta>
-): RelatedCatalog | undefined =>
-  definitions.relatedDoc ? assertValidRelatedCatalog(definitions.relatedDoc, fieldMap, message) : undefined;
-
 export class ProvisionUserUseCase {
   private readonly userProcessConcurrency = USER_PROCESS_CONCURRENCY;
-  private async runDryRun(
-    conn: Connection,
-    plans: ReturnType<typeof buildUserPlans>,
-    refs: ResolvedRefs,
-    validationResults: OrderedUserResult[]
-  ): Promise<OrderedUserResult[]> {
-    const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
-      conn,
-      plans.filter((plan) => plan.errors.length === 0).map((plan) => plan.existing?.Id)
-    );
-    const plannedResults = await runBatches(plans, this.userProcessConcurrency, (plan) =>
-      planDryRunResult({ conn, plan, refs, frozenLoginIdsByUser })
-    );
-    return validationResults.concat(plannedResults);
-  }
   private async runLive(
     conn: Connection,
-    plans: ReturnType<typeof buildUserPlans>,
+    plans: UserPlan[],
     refs: ResolvedRefs,
     validationResults: OrderedUserResult[],
     cleanupOnFailure = false
-  ): Promise<OrderedUserResult[]> {
-    await applyBeforeUserSaves(conn, plans);
-    const invalidResults = plans
-      .filter((plan) => plan.errors.length > 0)
-      .map((plan) => toUserResult(markRelatedUnapplied(plan), 'failed', { includeExistingId: false }));
-    const outcomes = await executeBulkUserSaves(conn, plans);
-    const saveFailures = outcomes
-      .filter((outcome) => !outcome.success)
-      .map((outcome) =>
-        toUserResult(markRelatedUnapplied(outcome.plan), 'failed', {
-          errors: appendCrossReferenceCandidates(outcome.errors, outcome.plan.target),
-          includeExistingId: false,
-        })
-      );
-    const savedOutcomes = outcomes.filter((outcome) => outcome.success);
-    // Related records are written between the User save and the per-user post-save work,
-    // as one bulk stage per sObject. `executeBulkUserSaves` above is untouched.
-    const relatedByPlanId = await applyRelatedPhase(
+  ): Promise<{ results: OrderedUserResult[]; failure?: { error: unknown } }> {
+    const { results, failure } = await runProvisionWrites({
       conn,
-      savedOutcomes
-        .filter((outcome) => outcome.plan.relatedPlans && outcome.id)
-        .map((outcome) => ({
-          planId: outcome.plan.planId,
-          relatedPlans: outcome.plan.relatedPlans as RelatedRecordPlan[],
-          savedUserId: outcome.id as string,
-        })),
-      'after'
-    );
-    for (const outcome of savedOutcomes) {
-      const related = relatedByPlanId.get(outcome.plan.planId);
-      if (related) {
-        outcome.plan.relatedResults = (outcome.plan.relatedResults ?? []).concat(related);
-        outcome.plan.errors.push(
-          ...related
-            .filter((result) => result.status === 'failed' && result.error)
-            .map((result) => result.error as string)
-        );
-      }
-    }
-    const frozenLoginIdsByUser = await loadFrozenLoginIdsByUser(
-      conn,
-      savedOutcomes.map((outcome) => outcome.id)
-    );
-    const postSaveResults = await runBatches(savedOutcomes, this.userProcessConcurrency, (outcome) =>
-      applySavedPlan({ conn, outcome, refs, message, frozenLoginIdsByUser })
-    );
-    const results = invalidResults.concat(saveFailures, postSaveResults);
-    if (cleanupOnFailure) {
-      await cleanupProvisionFailures(
-        conn,
-        plans,
-        results,
-        savedOutcomes.map((outcome) => outcome.plan.planId)
-      );
-    }
-    return validationResults.concat(results);
+      plans,
+      refs,
+      cleanupOnFailure,
+      beforeWrite: () => undefined,
+      concurrency: this.userProcessConcurrency,
+      saveErrors: (outcome) => appendCrossReferenceCandidates(outcome.errors, outcome.plan.target),
+    });
+    return { results: validationResults.concat(results), failure };
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
@@ -275,82 +139,23 @@ export class ProvisionUserUseCase {
     // Per-run describe cache: shared by User and every relationship sObject, never module-level.
     const describeCache: SobjectDescribeCache = new Map();
     const { fieldMap, definitions } = await loadAndValidate(request, describeCache);
-    const { usersDoc, personasDoc } = definitions;
-    const personasSupplied = request.personasSupplied ?? definitions.personasSupplied;
-    const personas = personasDoc.personas as Record<string, PersonaDefinition>;
-    validatePersonaModes(personas);
-    validateExternalIdFieldForFlag(request.externalId, fieldMap);
-    const catalog = loadRelatedCatalog(definitions, fieldMap);
-    const users = validateAndCanonicalizeUsers(usersDoc.users, personas, fieldMap, personasSupplied, {
-      catalogSupplied: Boolean(catalog),
-      names: new Set(Object.keys(catalog?.relationships ?? {})),
-    });
-    const myDomain = deriveMyDomain(conn.instanceUrl);
-    const defaultExternalIdField = request.externalId
-      ? fieldMap.get(request.externalId.toLowerCase())?.name
-      : undefined;
-    const userEntries = users.map((user, order) => ({ user, order }));
-    const validationFailureUsers = userEntries.filter(
-      ({ user }) => user.validationErrors && user.validationErrors.length > 0
-    );
-    const validUsers = userEntries.filter(({ user }) => !user.validationErrors || user.validationErrors.length === 0);
-
-    const [refs, existingResolution, preflight] = await Promise.all([
-      resolveReferences(
-        conn,
-        personas,
-        validUsers.map(({ user }) => user)
-      ),
-      getExistingUsers(
-        conn,
-        validUsers.map(({ user }) => user),
-        {
-          defaultExternalIdField,
-          defaultFuzzyUsername: request.fuzzyUsername,
-          fieldMap,
-        }
-      ),
-      catalog
-        ? runRelatedPreflight({
-            conn,
-            catalog,
-            selected: selectedRelationships(validUsers),
-            cache: describeCache,
-            userFieldMap: fieldMap,
-            message,
-          })
-        : Promise.resolve<RelatedPreflightResult>(emptyPreflightResult()),
-    ]);
-    refs.warnings.push(...preflight.warnings);
-
-    const relatedPlansByOrder = catalog
-      ? await buildRelatedPlans({
-          conn,
-          users: validUsers,
-          catalog,
-          preflight,
-          userFieldMap: fieldMap,
-          cache: describeCache,
-          message,
-        })
-      : undefined;
-    const plans = buildUserPlans({
-      validUsers,
-      refs,
-      existing: existingResolution,
+    const { refs, plans, validationResults } = await runProvisioningStages({
+      conn,
+      definitions,
       fieldMap,
-      defaultExternalIdField,
-      myDomain,
+      describeCache,
+      externalId: request.externalId,
+      fuzzyUsername: request.fuzzyUsername,
+      personasSupplied: request.personasSupplied,
       dryRun: request.dryRun,
-      message,
-      relatedPlansByOrder,
+      concurrentLookups: true,
     });
-    await warnRelatedProfileLicenses(conn, plans, refs.warnings, message);
     const licenseUsage = request.dryRun ? await calculateUserLicenseUsage(conn, plans) : undefined;
-    const validationResults = validationResultsFor(validationFailureUsers);
-    const results = request.dryRun
-      ? await this.runDryRun(conn, plans, refs, validationResults)
+    const { results, failure } = request.dryRun
+      ? { results: validationResults.concat(await planDryRunResults(conn, plans, refs)), failure: undefined }
       : await this.runLive(conn, plans, refs, validationResults, request.cleanupOnFailure);
-    return assembleResult(results, refs, licenseUsage, request.dryRun);
+    const result = assembleResult(results, refs, licenseUsage, request.dryRun);
+    if (failure) throw withErrorData(failure.error, { partialResult: result });
+    return result;
   }
 }

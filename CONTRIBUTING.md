@@ -6,12 +6,7 @@ Thank you for your interest in contributing to warden-core! This is a hobbyist p
 
 1. **Report Bugs:** If you find a bug, please open an issue with a clear description and steps to reproduce.
 1. **Suggest Features:** Have an idea? Open an issue to discuss it.
-1. **Submit Pull Requests:**
-   - Fork the repository.
-   - Create a new branch for your feature or fix.
-   - Write clear, documented code.
-   - Ensure tests pass (`npm test`).
-   - Open a Pull Request with a description of your changes.
+1. **Open an issue, not a pull request.** This repository does not accept pull requests. Describe the problem or proposed change in an issue, and include a minimal example or the steps to reproduce it.
 
 ## Development Setup
 
@@ -20,7 +15,8 @@ See the [README](README.md) for instructions on how to set up the project locall
 ## Test Coverage
 
 `npm test` checks the global c8 thresholds and separate thresholds for
-`src/access` and `src/lifecycle`. The
+`src/access`, `src/lifecycle`, `src/matching`, `src/provisioning`,
+`src/relatedRecords`, `src/shared` and `src/useCases`. The
 [directory coverage check](scripts/check-coverage-dirs.mjs) uses covered and total
 counts from `coverage/coverage-summary.json` across each directory and its
 subdirectories. It checks lines, statements, functions, and branches.

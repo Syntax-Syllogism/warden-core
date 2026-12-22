@@ -1,6 +1,6 @@
 import type { Connection } from '@salesforce/core';
 import { resolveAssignees, resultFor, type PermissionSetParent } from '../assignees.js';
-import { queryAll } from '../soql.js';
+import { esc, queryAll } from '../soql.js';
 import { enabledCsvColumns } from '../output.js';
 import { validateSetupEntityTarget } from '../targetValidation.js';
 import type { AccessTargetResolver, EnabledAccess, UserAccessResult, ValidatedAccessTarget } from '../types.js';
@@ -27,8 +27,8 @@ const createResolver = (config: SetupEntityConfig): AccessTargetResolver => ({
         [
           'SELECT ParentId, Parent.Id, Parent.Name, Parent.IsOwnedByProfile, Parent.ProfileId, Parent.Profile.Name, Parent.Type',
           'FROM SetupEntityAccess',
-          `WHERE SetupEntityType = '${config.setupEntityType}'`,
-          `AND SetupEntityId = '${target.setupEntityId}'`,
+          `WHERE SetupEntityType = '${esc(config.setupEntityType)}'`,
+          `AND SetupEntityId = '${esc(target.setupEntityId)}'`,
         ].join(' ')
       );
       const grantByPermissionSetId = new Map<string, EnabledAccess>();

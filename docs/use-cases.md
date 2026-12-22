@@ -1,7 +1,8 @@
 # Callable command use cases
 
 The public command layer is implemented in `src/useCase.ts`,
-`src/commandOptions.ts`, and `src/useCases.ts`, and is re-exported from
+`src/commandOptions.ts`, and `src/useCases/` (one module per use case, with
+descriptors and type re-exports in `useCases/index.ts`), and is re-exported from
 `src/index.ts`. It gives non-CLI consumers one typed entry point for each
 Warden command. The caller supplies the Salesforce `Connection`; core does not
 select an org, prompt, confirm, print, or write output files.
@@ -27,6 +28,51 @@ The optional `UseCaseContext` provides `onProgress({ phase, done?, total?,
 message? })` and an `AbortSignal`. The use cases emit start/complete progress
 events around reads and planning, and apply operations use the same context;
 an aborted signal raises `WardenError` with code `cancelled`.
+
+### Interrupted applies
+
+`apply()` rejects when it is cancelled or a write throws; it never resolves with
+a partial result. Once something has been written, the error carries what is
+known in `data`:
+
+| Field              | Content                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `partialResult`    | A `ProvisionResult` or `LifecycleResult`. The rules for each use case are below.                   |
+| `completedResults` | Per-row `SaveResult`s of the interrupted collection write, when some of its batches had completed. |
+
+The error code is `cancelled` for cancellation. A thrown write keeps its own
+`WardenError` code, or gets `dml-failed`, and the original error is in the
+`cause` chain. The same applies when a follow-up step, such as a read, fails
+after writes have started.
+
+`provision.apply` passes an error through, without these fields, only when
+nothing was confirmed as written: no before-phase related record and no
+completed User save. `restore.apply` and `strip.apply` pass through only a
+non-`WardenError` raised before any write request completed.
+
+In a `ProvisionResult`, users are `failed` when they were never confirmed as
+saved or their post-save work did not finish; saved users keep their `id`. When
+`cleanupOnFailure` is set, cleanup runs for those failed users before the
+rejection and never deletes a User. When a User write threw, the Users in that
+request may have been saved, so cleanup also keeps the records they would link
+to.
+
+A finished run adds the `unfrozen` action only when none of the user's login
+updates failed. An interrupted run adds it when any was confirmed, including for
+users whose work finished before the stop.
+
+`ProvisionUserUseCase.execute` reports and cleans up an interrupted live run in
+the same way. It processes saved users concurrently, so users already in flight
+finish and are reported before it rejects.
+
+A restore or strip `partialResult` contains the plan errors and every user
+processed so far, including the one that was interrupted. Later users were not
+attempted.
+
+`freeze` and `unfreeze` apply their updates in one collection write. A stop
+between its batches carries that write's `completedResults`. A cancellation
+during its last (or only) request is detected after every result is in, so the
+error carries `completedResults` and a `partialResult`.
 
 ## Descriptors and option schemas
 

@@ -118,9 +118,10 @@ export const applyRelatedPhase = async (
   conn: Connection,
   entries: RelatedApplyEntry[],
   phase: 'before' | 'after',
-  beforeBatch: () => void = (): void => undefined
+  beforeBatch: () => void = (): void => undefined,
+  // A caller-owned map keeps the results of finished batches when a later one throws.
+  resultsByPlanId: Map<string, AppliedRelatedRecordResult[]> = new Map()
 ): Promise<Map<string, AppliedRelatedRecordResult[]>> => {
-  const resultsByPlanId = new Map<string, AppliedRelatedRecordResult[]>();
   const writes: PendingWrite[] = [];
   for (const entry of entries) {
     for (const plan of entry.relatedPlans) {
@@ -219,9 +220,10 @@ const resolveLinkValue = (
 export const applyBeforeRelatedPhase = async (
   conn: Connection,
   entries: Array<{ planId: string; relatedPlans: RelatedRecordPlan[]; target: JsonRecord }>,
-  beforeBatch: () => void = (): void => undefined
+  beforeBatch: () => void = (): void => undefined,
+  applied: Map<string, AppliedRelatedRecordResult[]> = new Map()
 ): Promise<Map<string, { results: AppliedRelatedRecordResult[]; failed: boolean }>> => {
-  const applied = await applyRelatedPhase(conn, entries, 'before', beforeBatch);
+  await applyRelatedPhase(conn, entries, 'before', beforeBatch, applied);
   const reads = collectLinkReads(entries, applied);
   const values = new Map<string, unknown>();
   const readErrors = new Map<string, string>();
@@ -272,20 +274,25 @@ export const applyBeforeUserSaves = async (
   }>,
   beforeBatch?: () => void
 ): Promise<void> => {
-  const outcomes = await applyBeforeRelatedPhase(
-    conn,
-    plans
-      .filter((p) => p.errors.length === 0 && p.relatedPlans)
-      .map((p) => ({ planId: p.planId, relatedPlans: p.relatedPlans!, target: p.target })),
-    beforeBatch
-  );
-  for (const plan of plans) {
-    const outcome = outcomes.get(plan.planId);
-    if (!outcome) continue;
-    plan.relatedResults = outcome.results;
-    if (outcome.failed)
+  const applied = new Map<string, AppliedRelatedRecordResult[]>();
+  try {
+    await applyBeforeRelatedPhase(
+      conn,
+      plans
+        .filter((p) => p.errors.length === 0 && p.relatedPlans)
+        .map((p) => ({ planId: p.planId, relatedPlans: p.relatedPlans!, target: p.target })),
+      beforeBatch,
+      applied
+    );
+  } finally {
+    // Also runs on a throw, so confirmed records stay visible to reporting and cleanup.
+    for (const plan of plans) {
+      const results = applied.get(plan.planId);
+      if (!results) continue;
+      plan.relatedResults = results;
       plan.errors.push(
-        ...outcome.results.filter((r) => r.status === 'failed').map((r) => r.error ?? 'Before relationship failed.')
+        ...results.filter((r) => r.status === 'failed').map((r) => r.error ?? 'Before relationship failed.')
       );
+    }
   }
 };

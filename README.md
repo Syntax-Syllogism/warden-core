@@ -27,24 +27,24 @@ Requires Node.js 22 or later.
 
 ## API
 
-| Export                                                                  | Purpose                                                                                                                                                                           |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WardenError`                                                           | Base class for every error warden-core throws on purpose. Carries a stable `code`, optional structured `data`, and a default English `message`.                                   |
-| `isWardenError(error)`                                                  | Structural type guard for `WardenError`; safe across duplicate copies of this package.                                                                                            |
-| `AccessError`, `UserAccessError`                                        | Typed access-audit errors.                                                                                                                                                        |
-| `LifecycleError`                                                        | Typed lifecycle-operation errors.                                                                                                                                                 |
-| `ProvisioningError`, `DefinitionError`                                  | Typed provisioning and definition-reading errors.                                                                                                                                 |
-| `RelatedRecordsError`                                                   | Typed related-record catalog errors.                                                                                                                                              |
-| `commandDescriptors`                                                    | Metadata and Zod option schemas for the eight callable command use cases. `uiHints(schema)` reads the front-end input hints without coupling callers to Zod internals.            |
-| `provision`, `freeze`, `unfreeze`, `strip`, `restore`                   | Write use cases exposing `plan()` and `apply()`. Plans are plain JSON-safe data and carry warnings for the caller to present before confirmation.                                 |
-| `access`, `diff`, `snapshot`                                            | Read use cases exposing `run()`. Diff accepts `verify` for persona conformance results; snapshot returns the file object and the caller owns serialization and filesystem output. |
-| File-format schemas and parsers                                         | Zod schemas, JSON-text validators, and inferred types for persona, users, related-catalog, snapshot, and conformance files.                                                       |
-| `conformanceFixtureSchema`, `planFromState`                             | The versioned fixture contract and pure v1 additive reconciliation planner.                                                                                                       |
-| `revocationFixtureSchema`, `planRevocationFromState`, `planPersonaRevocation` | The persona-revocation fixture contract and pure definition-based removal planner, including shared-target keeps and no-op rows.                                              |
-| Lifecycle, access, provisioning, CSV, snapshot, and rendering functions | Framework-free domain operations used by Warden consumers.                                                                                                                        |
-| `renderMessages`, `renderMessagesFor(commandId)`, `MessageLookup`       | Default English text for renderer keys, with command-specific summary wording for diff and provision. Callers can supply another lookup.                                          |
-| `renderProvisionHuman`, `renderAccessResult`                            | Pure human output matching the CLI's provision and access displays.                                                                                                               |
-| `snapshotToLifecycleResult`                                             | Adapts a captured snapshot for `renderLifecycleResult` and `renderSnapshotCsv`.                                                                                                   |
+| Export                                                                        | Purpose                                                                                                                                                                           |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WardenError`                                                                 | Base class for every error warden-core throws on purpose. Carries a stable `code`, optional structured `data`, and a default English `message`.                                   |
+| `isWardenError(error)`                                                        | Structural type guard for `WardenError`; safe across duplicate copies of this package.                                                                                            |
+| `AccessError`, `UserAccessError`                                              | Typed access-audit errors.                                                                                                                                                        |
+| `LifecycleError`                                                              | Typed lifecycle-operation errors.                                                                                                                                                 |
+| `ProvisioningError`, `DefinitionError`                                        | Typed provisioning and definition-reading errors.                                                                                                                                 |
+| `RelatedRecordsError`                                                         | Typed related-record catalog errors.                                                                                                                                              |
+| `commandDescriptors`                                                          | Metadata and Zod option schemas for the eight callable command use cases. `uiHints(schema)` reads the front-end input hints without coupling callers to Zod internals.            |
+| `provision`, `freeze`, `unfreeze`, `strip`, `restore`                         | Write use cases exposing `plan()` and `apply()`. Plans are plain JSON-safe data and carry warnings for the caller to present before confirmation.                                 |
+| `access`, `diff`, `snapshot`                                                  | Read use cases exposing `run()`. Diff accepts `verify` for persona conformance results; snapshot returns the file object and the caller owns serialization and filesystem output. |
+| File-format schemas and parsers                                               | Zod schemas, JSON-text validators, and inferred types for persona, users, related-catalog, snapshot, and conformance files.                                                       |
+| `conformanceFixtureSchema`, `planFromState`                                   | The versioned fixture contract and pure v1 additive reconciliation planner.                                                                                                       |
+| `revocationFixtureSchema`, `planRevocationFromState`, `planPersonaRevocation` | The persona-revocation fixture contract and pure definition-based removal planner, including shared-target keeps and no-op rows.                                                  |
+| Lifecycle, access, provisioning, CSV, snapshot, and rendering functions       | Framework-free domain operations used by Warden consumers.                                                                                                                        |
+| `renderMessages`, `renderMessagesFor(commandId)`, `MessageLookup`             | Default English text for renderer keys, with command-specific summary wording for diff and provision. Callers can supply another lookup.                                          |
+| `renderProvisionHuman`, `renderAccessResult`                                  | Pure human output matching the CLI's provision and access displays.                                                                                                               |
+| `snapshotToLifecycleResult`                                                   | Adapts a captured snapshot for `renderLifecycleResult` and `renderSnapshotCsv`.                                                                                                   |
 
 ```ts
 import { isWardenError } from '@syntax-syllogism/warden-core';
@@ -90,9 +90,14 @@ Errors are reported as `WardenError` instances (or area-specific subclasses).
 The `code` and the shape of `data` are part of the public API; the `message`
 text is not and may be reworded in any release. Provision user-row errors retain
 CSV source path and line prefixes in both previews and apply results.
-When cancellation stops a collection write between batches, the `cancelled`
-error includes `data.completedResults` with the ordered per-row results from
-the completed batches of that write.
+When cancellation or a thrown write stops a collection write after at least one
+batch, the error includes `data.completedResults` with the ordered per-row
+results from the completed batches of that write. A thrown write keeps its
+`WardenError` code or gets `dml-failed`. `provision.apply`, `restore.apply`,
+and `strip.apply` also include `data.partialResult` once something has been
+written, as do `freeze.apply` and `unfreeze.apply` when cancelled during their
+last request; see
+[interrupted applies](docs/use-cases.md#interrupted-applies).
 Context lookup failures and conflicting before links are per-user errors.
 Structurally empty linking field names fail with `schema-invalid`;
 whitespace-only names fail runtime catalog validation with
@@ -108,6 +113,7 @@ for compatibility, but before relationships are now supported.
 | `errorInvalidRelatedCatalog`, `errorRelationshipInvalidDefinition`, `errorRelationshipInvalidSobject`, `errorRelationshipMissingPhase`, `errorRelationshipInvalidPhase`, `errorPhaseBeforeUnsupported`, `errorLinkUserUnsupported`, `errorRelationshipInvalidLinkUser`, `errorRelatedContextUnsupported`, `errorRelationshipInvalidMatch`, `errorRelationshipMatchFromUserId`, `errorRelationshipInvalidFields`, `errorRelationshipInvalidSource`, `errorRelationshipInvalidFrom`, `errorRelationshipUnknownUserField`, `errorRelationshipUnwritableField`, `errorRelationshipInvalidMode`, `errorRelationshipInvalidRecordType` | Related-record catalog validation.                                                        |
 | `errorDuplicateExternalIdMatch`, `errorMissingRequiredFields`, `errorMissingSaveId`, `errorPromptDeclined`, `errorInvalidJson`, `errorInvalidPersonaDefinition`, `errorPersonasWithoutDefinition`                                                                                                                                                                                                                                                                                                                                                                                                                                | Provisioning execution and planning.                                                      |
 | `schema-invalid`, `schema-version-unsupported`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Structural file-format validation. `data.issues` contains `{ path, message }` entries.    |
+| `dml-failed`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | A collection write, or a step after it, that fails once writes have started.              |
 
 ## File formats and schemas
 

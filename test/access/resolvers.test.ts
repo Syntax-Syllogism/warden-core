@@ -1184,4 +1184,68 @@ describe('access resolvers', () => {
     );
     expect(reverse.rows.map((row) => row.assignmentType)).to.deep.equal(['Profile', 'PermissionSet']);
   });
+
+  it('escapes quote-bearing values in resolver queries and still returns the grant', async () => {
+    const grant = {
+      ParentId: "0PS'Direct",
+      Parent: { Id: "0PS'Direct", Name: 'Direct Access', IsOwnedByProfile: false, Type: 'Regular' },
+      PermissionsRead: true,
+      Visibility: 'DefaultOn',
+    };
+    const cases = [
+      {
+        resolver: fieldResolver,
+        target: { type: 'field', targetName: "A'B.C'D", sobjectType: "A'B", fieldApiName: "C'D" },
+        from: 'FROM FieldPermissions',
+        expected: ["SobjectType = 'A\\'B'", "Field = 'A\\'B.C\\'D'"],
+      },
+      {
+        resolver: objectResolver,
+        target: { type: 'object', targetName: "A'B", sobjectType: "A'B" },
+        from: 'FROM ObjectPermissions',
+        expected: ["SobjectType = 'A\\'B'"],
+      },
+      {
+        resolver: apexClassResolver,
+        target: { type: 'apex-class', targetName: 'MyClass', setupEntityId: "01p'1" },
+        from: 'FROM SetupEntityAccess',
+        expected: ["SetupEntityId = '01p\\'1'"],
+      },
+      {
+        resolver: tabResolver,
+        target: { type: 'tab', targetName: "O'Brien" },
+        from: 'FROM PermissionSetTabSetting',
+        expected: ["Name = 'O\\'Brien'"],
+      },
+    ] as const;
+
+    for (const { resolver, target, from, expected } of cases) {
+      const queries: string[] = [];
+      const conn = createConn((soql) => {
+        queries.push(soql);
+        if (soql.includes(from)) return { done: true, records: [grant] };
+        if (soql.includes('FROM PermissionSetAssignment')) {
+          return {
+            done: true,
+            records: [
+              {
+                Id: '0PA1',
+                AssigneeId: '005Direct',
+                Assignee: { Name: 'Direct User', Username: 'direct@example.com', IsActive: true },
+                PermissionSetId: "0PS'Direct",
+              },
+            ],
+          };
+        }
+        return { done: true, records: [] };
+      });
+
+      // eslint-disable-next-line no-await-in-loop
+      const result = await resolver.resolve(conn, target);
+
+      const entitlementQuery = queries.find((soql) => soql.includes(from));
+      for (const fragment of expected) expect(entitlementQuery).to.contain(fragment);
+      expect(result.rows).to.have.length(1);
+    }
+  });
 });

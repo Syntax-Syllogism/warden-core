@@ -1,6 +1,6 @@
 import type { Connection } from '@salesforce/core';
 import { resolveAssignees, resultFor, type PermissionSetParent } from '../assignees.js';
-import { queryAll, queryAllInChunks } from '../soql.js';
+import { esc, queryAll, queryAllInChunks, soqlIn } from '../soql.js';
 import { combinePsgMuting, loadPsgMuting, type PsgMutingState } from '../muting.js';
 import { objectCsvColumns } from '../output.js';
 import { validateObjectTarget } from '../targetValidation.js';
@@ -45,7 +45,7 @@ export const objectResolver: AccessTargetResolver = {
         [
           'SELECT ParentId, Parent.Id, Parent.Name, Parent.IsOwnedByProfile, Parent.ProfileId, Parent.Profile.Name, Parent.Type, PermissionsRead, PermissionsCreate, PermissionsEdit, PermissionsDelete, PermissionsViewAllRecords, PermissionsModifyAllRecords',
           'FROM ObjectPermissions',
-          `WHERE SobjectType = '${target.sobjectType}'`,
+          `WHERE SobjectType = '${esc(target.sobjectType)}'`,
           "AND Parent.Type != 'Muting'",
         ].join(' ')
       );
@@ -71,8 +71,8 @@ export const objectResolver: AccessTargetResolver = {
               'SELECT ParentId, PermissionsRead, PermissionsCreate, PermissionsEdit, PermissionsDelete, PermissionsViewAllRecords, PermissionsModifyAllRecords',
               'FROM ObjectPermissions',
               'WHERE Parent.IsOwnedByProfile = false',
-              `AND ParentId IN (${chunk.map((id) => `'${id}'`).join(',')})`,
-              `AND SobjectType = '${target.sobjectType ?? ''}'`,
+              `AND ParentId IN (${soqlIn(chunk)})`,
+              `AND SobjectType = '${esc(target.sobjectType ?? '')}'`,
             ].join(' ')
           );
           return new Map(mutingRows.map((row) => [row.ParentId, toObjectAccess(row)]));

@@ -1,6 +1,8 @@
+import type { Connection } from '@salesforce/core';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import {
+  ASSIGNMENT_QUERY_CONCURRENCY,
   groupMemberLabel,
   loadAssignmentState,
   permissionSetAssignmentLabel,
@@ -126,5 +128,32 @@ describe('lifecycle assignmentState', () => {
     expect(
       queries.some((soql) => soql.includes('PermissionSetLicense.DeveloperName, PermissionSetLicense.MasterLabel'))
     ).to.equal(true);
+  });
+
+  it('bounds in-flight chunk queries across row types for a large user set', async () => {
+    const userIds = Array.from({ length: 2500 }, (_, index) => `005${String(index).padStart(15, '0')}`);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const query = sinon.spy(async (soql: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      const ids = [...soql.matchAll(/'(005\d+)'/g)].map((match) => match[1]);
+      const records = ids.map((id) => ({ Id: id, AssigneeId: id, UserOrGroupId: id }));
+      return { done: true, totalSize: records.length, records };
+    });
+
+    const state = await loadAssignmentState({ query } as unknown as Connection, userIds, {
+      permissionSetAssignments: true,
+      groupMemberships: true,
+    });
+
+    expect(query.callCount).to.equal(50);
+    expect(maxInFlight).to.equal(ASSIGNMENT_QUERY_CONCURRENCY);
+    expect([...state.psaByUserId.keys()]).to.deep.equal(userIds);
+    expect([...state.groupByUserId.keys()]).to.deep.equal(userIds);
+    expect(state.userLoginByUserId.size).to.equal(0);
+    expect(state.pslByUserId.size).to.equal(0);
   });
 });
