@@ -15,6 +15,19 @@ import { provisioningMessage } from './messages.js';
 
 type JsonRecord = Record<string, unknown>;
 
+export type AppliedGrantType = 'Permission Set' | 'Permission Set Group' | 'Public Group' | 'Queue';
+
+export type AppliedGrant = {
+  type: AppliedGrantType;
+  targetId: string;
+  /** Display label from reference resolution; omit when unknown. */
+  label?: string;
+  /** Persona-definition reference strings that resolved to this targetId; omit when none. */
+  refs?: string[];
+  /** Id of the created PermissionSetAssignment or GroupMember record; omit when the org returned none. */
+  assignmentId?: string;
+};
+
 export type UserPlan = {
   planId: string;
   order: number;
@@ -29,6 +42,8 @@ export type UserPlan = {
   actions: string[];
   errors: string[];
   source?: CsvRowInfo;
+  /** Assignments actually created during this user's live apply pass. */
+  grants?: AppliedGrant[];
   /** Related-record plans for this user, when `--related-def` is in play. */
   relatedPlans?: RelatedRecordPlan[];
   /** Reported related-record outcomes, filled in by the dry-run or live related stage. */
@@ -52,6 +67,8 @@ export type UserResult = {
   status: 'created' | 'updated' | 'failed' | 'planned';
   actions: string[];
   errors: string[];
+  /** Assignments actually created by this run; omitted when empty and on dry runs. */
+  grants?: AppliedGrant[];
   relatedRecords?: RelatedRecordResult[];
 };
 
@@ -238,6 +255,7 @@ export const toUserResult = (
   status,
   actions: plan.actions,
   errors: overrides?.errors ?? plan.errors,
+  ...(plan.grants && plan.grants.length > 0 ? { grants: plan.grants } : {}),
   ...(plan.relatedResults && plan.relatedResults.length > 0 ? { relatedRecords: plan.relatedResults } : {}),
   source: plan.source,
 });

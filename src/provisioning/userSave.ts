@@ -16,7 +16,13 @@ import {
   type ResolvedRefs,
 } from './assignmentPlan.js';
 import type { PersonaDefinition } from './planner.js';
-import { toUserResult, type OrderedUserResult, type UserPlan } from './userPlan.js';
+import {
+  toUserResult,
+  type AppliedGrant,
+  type AppliedGrantType,
+  type OrderedUserResult,
+  type UserPlan,
+} from './userPlan.js';
 import { provisioningMessage } from './messages.js';
 
 const DRY_RUN_CREATE_ID = 'dry-run-create';
@@ -49,29 +55,73 @@ const appendAssignmentActions = (actions: string[], dmlPlan: AssignmentDmlPlan):
   addActionIfAny(dmlPlan.queues.removes, 'wouldRemoveQueueMember');
 };
 
+const refsForTarget = (refsByKey: Map<string, string>, targetId: string): string[] => {
+  const matched: string[] = [];
+  for (const [ref, id] of refsByKey) {
+    if (id === targetId) matched.push(ref);
+  }
+  return matched;
+};
+
+const toAppliedGrant = (
+  type: AppliedGrantType,
+  targetId: string,
+  refs: ResolvedRefs,
+  refsByKey: Map<string, string>,
+  result: SaveResult
+): AppliedGrant => {
+  const label = refs.labels?.[targetId]?.label ?? refs.labels?.[targetId]?.apiName;
+  const matchedRefs = refsForTarget(refsByKey, targetId);
+  return {
+    type,
+    targetId,
+    ...(label ? { label } : {}),
+    ...(matchedRefs.length > 0 ? { refs: matchedRefs } : {}),
+    ...(typeof result.id === 'string' && result.id.length > 0 ? { assignmentId: result.id } : {}),
+  };
+};
+
+type GrantSpec = {
+  type: AppliedGrantType;
+  targetIds: string[];
+  refsByKey: Map<string, string>;
+};
+
 const performAssignmentDml = async (
   conn: Connection,
   userId: string,
   dmlPlan: AssignmentDmlPlan,
+  refs: ResolvedRefs,
   actions: string[],
   errors: string[],
+  onGrant: (grant: AppliedGrant) => void,
   beforeWrite: () => void = (): void => undefined
 ): Promise<void> => {
   const runDml = async <T>(
     rows: T[],
     action: string,
-    write: (chunk: T[], options: { allOrNone: false }) => Promise<SaveResult | SaveResult[]>
+    write: (chunk: T[], options: { allOrNone: false }) => Promise<SaveResult | SaveResult[]>,
+    grant?: GrantSpec
   ): Promise<void> => {
     const record = (saveResults: SaveResult[]): void => {
       if (saveResults.some((result) => result.success)) actions.push(action);
       pushErrors(errors, saveResults);
+      if (grant) {
+        for (const [index, result] of saveResults.entries()) {
+          const targetId = grant.targetIds[index];
+          if (result?.success === true && targetId !== undefined) {
+            onGrant(toAppliedGrant(grant.type, targetId, refs, grant.refsByKey, result));
+          }
+        }
+      }
     };
     record(await onInterrupted(chunkedDml(rows, write, beforeWrite), record));
   };
   await runDml(
     dmlPlan.permissionSets.adds.map((id) => ({ AssigneeId: userId, PermissionSetId: id })),
     'assignedPermissionSet',
-    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options)
+    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options),
+    { type: 'Permission Set', targetIds: dmlPlan.permissionSets.adds, refsByKey: refs.permissionSetIdsByRef }
   );
   await runDml(dmlPlan.permissionSets.removes, 'removedPermissionSet', (chunk, options) =>
     conn.sobject('PermissionSetAssignment').delete(chunk, options)
@@ -79,7 +129,12 @@ const performAssignmentDml = async (
   await runDml(
     dmlPlan.permissionSetGroups.adds.map((id) => ({ AssigneeId: userId, PermissionSetGroupId: id })),
     'assignedPermissionSetGroup',
-    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options)
+    (chunk, options) => conn.sobject('PermissionSetAssignment').create(chunk, options),
+    {
+      type: 'Permission Set Group',
+      targetIds: dmlPlan.permissionSetGroups.adds,
+      refsByKey: refs.permissionSetGroupIdsByRef,
+    }
   );
   await runDml(dmlPlan.permissionSetGroups.removes, 'removedPermissionSetGroup', (chunk, options) =>
     conn.sobject('PermissionSetAssignment').delete(chunk, options)
@@ -87,7 +142,8 @@ const performAssignmentDml = async (
   await runDml(
     dmlPlan.publicGroups.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
     'addedPublicGroupMember',
-    (chunk, options) => conn.sobject('GroupMember').create(chunk, options)
+    (chunk, options) => conn.sobject('GroupMember').create(chunk, options),
+    { type: 'Public Group', targetIds: dmlPlan.publicGroups.adds, refsByKey: refs.publicGroupIdsByRef }
   );
   await runDml(dmlPlan.publicGroups.removes, 'removedPublicGroupMember', (chunk, options) =>
     conn.sobject('GroupMember').delete(chunk, options)
@@ -95,7 +151,8 @@ const performAssignmentDml = async (
   await runDml(
     dmlPlan.queues.adds.map((groupId) => ({ GroupId: groupId, UserOrGroupId: userId })),
     'addedQueueMember',
-    (chunk, options) => conn.sobject('GroupMember').create(chunk, options)
+    (chunk, options) => conn.sobject('GroupMember').create(chunk, options),
+    { type: 'Queue', targetIds: dmlPlan.queues.adds, refsByKey: refs.queueIdsByRef }
   );
   await runDml(dmlPlan.queues.removes, 'removedQueueMember', (chunk, options) =>
     conn.sobject('GroupMember').delete(chunk, options)
@@ -138,10 +195,11 @@ const applyAssignments = async (options: {
   dryRun: boolean;
   actions: string[];
   errors: string[];
+  onGrant?: (grant: AppliedGrant) => void;
   assignmentRowsByUser?: Map<string, AssignmentRows>;
   beforeWrite?: () => void;
 }): Promise<void> => {
-  const { conn, userId, persona, refs, dryRun, actions, errors, assignmentRowsByUser, beforeWrite } = options;
+  const { conn, userId, persona, refs, dryRun, actions, errors, onGrant, assignmentRowsByUser, beforeWrite } = options;
   if (!hasAssignmentIntent(persona, refs)) return;
 
   let rows = userId === DRY_RUN_CREATE_ID ? undefined : assignmentRowsByUser?.get(userId);
@@ -157,7 +215,16 @@ const applyAssignments = async (options: {
     appendAssignmentActions(actions, dmlPlan);
     return;
   }
-  await performAssignmentDml(conn, userId, dmlPlan, actions, errors, beforeWrite);
+  await performAssignmentDml(
+    conn,
+    userId,
+    dmlPlan,
+    refs,
+    actions,
+    errors,
+    onGrant ?? ((): void => undefined),
+    beforeWrite
+  );
 };
 
 const saveOutcome = (plan: UserPlan, result: SaveResult | undefined): UserSaveOutcome => ({
@@ -399,6 +466,8 @@ export const applySavedPlan = async (options: {
       )
     );
   }
+  const grants: AppliedGrant[] = [];
+  delete plan.grants;
   await applyAssignments({
     conn,
     userId: id,
@@ -407,6 +476,10 @@ export const applySavedPlan = async (options: {
     dryRun: false,
     actions: plan.actions,
     errors: plan.errors,
+    onGrant: (grant) => {
+      grants.push(grant);
+      plan.grants = grants;
+    },
     assignmentRowsByUser: options.assignmentRowsByUser,
     beforeWrite,
   });

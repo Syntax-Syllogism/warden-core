@@ -21,6 +21,7 @@ export const publicProvisionResult = (result: OrderedUserResult): ProvisionResul
   status: result.status,
   actions: result.actions,
   errors: addSourceContext(result.source, result.errors),
+  ...(result.grants && result.grants.length > 0 ? { grants: result.grants } : {}),
   ...(result.relatedRecords ? { relatedRecords: publicRelatedResults(result.relatedRecords) } : {}),
 });
 

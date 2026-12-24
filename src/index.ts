@@ -157,6 +157,7 @@ export type {
   TargetRequest,
 } from './lifecycle/types.js';
 export type { ProvisionResult } from './provisioning/provisionUserUseCase.js';
+export type { AppliedGrant, AppliedGrantType } from './provisioning/userPlan.js';
 export type { StripFlags } from './lifecycle/stripPlan.js';
 export type { UserDiffResult } from './lifecycle/userDiff.js';
 export type { MessageLookup } from './lifecycle/diffOutput.js';

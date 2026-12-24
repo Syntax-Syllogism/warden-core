@@ -71,8 +71,11 @@ const result = await freeze.apply(connection, JSON.parse(JSON.stringify(plan)));
 
 Provision options accept `personasSupplied` to override whether persona definitions
 were supplied; this internal option has no UI hint. Provision previews and apply
-summaries count reference warnings and planned license shortfalls. Related
-records support before/after phases, before-only `linkUser`, and per-user
+summaries count reference warnings and planned license shortfalls. Live
+`provision.apply()` user results carry an optional `grants` list of the
+assignments that run created, typed by the exported `AppliedGrant` and
+`AppliedGrantType`; see [provisioning](docs/provisioning.md#plan-and-result-data).
+Related records support before/after phases, before-only `linkUser`, and per-user
 `relatedContext` lookups; see [related records](docs/related-records.md).
 
 Provision options and the legacy `ProvisionUserRequest` accept optional

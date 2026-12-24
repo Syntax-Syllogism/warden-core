@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import {
   applySavedPlan,
   executeBulkUserSaves,
+  interruptedResult,
   loadFrozenLoginIdsByUser,
   planDryRunResult,
   planDryRunResults,
@@ -255,5 +256,273 @@ describe('provisioning userSave', () => {
 
     expect(result.status).to.equal('failed');
     expect(result.errors).to.deep.equal(['INVALID: assignment rejected']);
+    expect('grants' in result).to.equal(false);
+  });
+
+  it('records applied grants of all four types with labels, refs, and assignment IDs', async () => {
+    const richRefs: ResolvedRefs = {
+      profilesByRef: new Map(),
+      rolesByRef: new Map(),
+      permissionSetIdsByRef: new Map([
+        ['PS_Api', '0PS000000000001'],
+        ['0PS000000000001', '0PS000000000001'],
+      ]),
+      permissionSetGroupIdsByRef: new Map([
+        ['PSG_Dev', '0PG000000000001'],
+        ['0PG000000000001', '0PG000000000001'],
+      ]),
+      publicGroupIdsByRef: new Map([['Pub_Group', '00G000000000001']]),
+      queueIdsByRef: new Map([['Support_Queue', '00G000000000002']]),
+      labels: {
+        '0PS000000000001': { id: '0PS000000000001', apiName: 'PS_Api', label: 'Permission One', type: 'PermissionSet' },
+        '0PG000000000001': { id: '0PG000000000001', apiName: 'PSG_Dev', type: 'PermissionSetGroup' },
+        '00G000000000001': { id: '00G000000000001', apiName: 'Pub_Group', label: 'Public One', type: 'PublicGroup' },
+      },
+      warnings: [],
+    };
+    const psaCreate = sinon
+      .stub()
+      .callsFake(async (rows: Array<Record<string, string>>) =>
+        rows.map((row) =>
+          row.PermissionSetId
+            ? { success: true, id: '0PaPS1', errors: [] }
+            : { success: true, id: '0PaPSG1', errors: [] }
+        )
+      );
+    const gmCreate = sinon
+      .stub()
+      .callsFake(async (rows: Array<Record<string, string>>) =>
+        rows.map((row) =>
+          row.GroupId === '00G000000000001'
+            ? { success: true, id: '011PG1', errors: [] }
+            : { success: true, id: '', errors: [] }
+        )
+      );
+    const conn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().callsFake((name: string) => ({
+        create: name === 'PermissionSetAssignment' ? psaCreate : gmCreate,
+      })),
+    } as never;
+    const plan = makePlan({
+      permissionSets: ['PS_Api'],
+      permissionSetGroups: ['PSG_Dev'],
+      publicGroups: ['Pub_Group'],
+      queues: ['Support_Queue'],
+    });
+
+    const result = await applySavedPlan({
+      conn,
+      outcome: { plan, success: true, id: '005000000000001', errors: [] },
+      refs: richRefs,
+    });
+
+    expect(result.status).to.equal('created');
+    expect(result.grants).to.deep.equal([
+      {
+        type: 'Permission Set',
+        targetId: '0PS000000000001',
+        label: 'Permission One',
+        refs: ['PS_Api', '0PS000000000001'],
+        assignmentId: '0PaPS1',
+      },
+      {
+        type: 'Permission Set Group',
+        targetId: '0PG000000000001',
+        label: 'PSG_Dev',
+        refs: ['PSG_Dev', '0PG000000000001'],
+        assignmentId: '0PaPSG1',
+      },
+      {
+        type: 'Public Group',
+        targetId: '00G000000000001',
+        label: 'Public One',
+        refs: ['Pub_Group'],
+        assignmentId: '011PG1',
+      },
+      {
+        type: 'Queue',
+        targetId: '00G000000000002',
+        refs: ['Support_Queue'],
+      },
+    ]);
+  });
+
+  it('omits grants on dry-run results and does not record failed rows inside a chunk', async () => {
+    const chunkRefs: ResolvedRefs = {
+      profilesByRef: new Map(),
+      rolesByRef: new Map(),
+      permissionSetIdsByRef: new Map([
+        ['PS1', '0PS000000000001'],
+        ['PS2', '0PS000000000002'],
+        ['PS3', '0PS000000000003'],
+      ]),
+      permissionSetGroupIdsByRef: new Map(),
+      publicGroupIdsByRef: new Map(),
+      queueIdsByRef: new Map(),
+      warnings: [],
+    };
+    const dryConn = { query: sinon.stub().resolves({ records: [] }), sobject: sinon.stub() } as never;
+    const dryResult = await planDryRunResult({
+      conn: dryConn,
+      plan: makePlan({ permissionSets: ['PS1', 'PS2', 'PS3'] }),
+      refs: chunkRefs,
+    });
+    expect('grants' in dryResult).to.equal(false);
+
+    const create = sinon.stub().resolves([
+      { success: true, id: '0Pa1', errors: [] },
+      { success: false, errors: [{ statusCode: 'FIELD_INTEGRITY_EXCEPTION', message: 'bad ps' }] },
+      { success: true, id: '0Pa3', errors: [] },
+    ]);
+    const liveConn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().withArgs('PermissionSetAssignment').returns({ create }),
+    } as never;
+    const liveResult = await applySavedPlan({
+      conn: liveConn,
+      outcome: { plan: makePlan({ permissionSets: ['PS1', 'PS2', 'PS3'] }), success: true, id: '0051', errors: [] },
+      refs: chunkRefs,
+    });
+
+    expect(liveResult.status).to.equal('failed');
+    expect(liveResult.grants).to.deep.equal([
+      { type: 'Permission Set', targetId: '0PS000000000001', refs: ['PS1'], assignmentId: '0Pa1' },
+      { type: 'Permission Set', targetId: '0PS000000000003', refs: ['PS3'], assignmentId: '0Pa3' },
+    ]);
+  });
+
+  it('records grants from completed creates when assignment DML is interrupted', async () => {
+    const psEntries: Array<[string, string]> = Array.from({ length: 201 }, (_, index) => [
+      `PS_${index}`,
+      `0PS${String(index).padStart(12, '0')}`,
+    ]);
+    const manyRefs: ResolvedRefs = {
+      profilesByRef: new Map(),
+      rolesByRef: new Map(),
+      permissionSetIdsByRef: new Map(psEntries),
+      permissionSetGroupIdsByRef: new Map(),
+      publicGroupIdsByRef: new Map(),
+      queueIdsByRef: new Map(),
+      warnings: [],
+    };
+    const cause = new Error('socket hang up');
+    const create = sinon
+      .stub()
+      .onFirstCall()
+      .callsFake(async (rows: Array<Record<string, string>>) =>
+        rows.map((_, index) => ({
+          success: index !== 1,
+          ...(index !== 1 ? { id: `0Pa${index}` } : {}),
+          errors: index === 1 ? [{ message: 'Rejected' }] : [],
+        }))
+      )
+      .onSecondCall()
+      .rejects(cause);
+    const conn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().withArgs('PermissionSetAssignment').returns({ create }),
+    } as never;
+    const plan = makePlan({ permissionSets: psEntries.map(([ref]) => ref) });
+    const outcome = { plan, success: true, id: '005000000000001', errors: [] };
+
+    const thrown = await applySavedPlan({ conn, outcome, refs: manyRefs }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(thrown).to.not.equal(undefined);
+    const partial = interruptedResult(outcome, thrown);
+    expect(partial.status).to.equal('failed');
+    expect(partial.grants).to.have.length(199);
+    expect(partial.grants?.[0]).to.deep.equal({
+      type: 'Permission Set',
+      targetId: psEntries[0][1],
+      refs: ['PS_0'],
+      assignmentId: '0Pa0',
+    });
+    expect(partial.grants?.some((grant) => grant.targetId === psEntries[1][1])).to.equal(false);
+    expect(partial.grants?.some((grant) => grant.targetId === psEntries[200][1])).to.equal(false);
+  });
+
+  it('produces no grants for removals in sync mode', async () => {
+    const syncRefs: ResolvedRefs = {
+      profilesByRef: new Map(),
+      rolesByRef: new Map(),
+      permissionSetIdsByRef: new Map([['PS_Extra', '0PS000000000099']]),
+      permissionSetGroupIdsByRef: new Map([['PSG_Extra', '0PG000000000099']]),
+      publicGroupIdsByRef: new Map([['PG_Extra', '00G000000000099']]),
+      queueIdsByRef: new Map([['Q_Extra', '00G000000000098']]),
+      warnings: [],
+    };
+    const remove = sinon
+      .stub()
+      .callsFake(async (ids: string[]) => ids.map((id) => ({ success: true, id, errors: [] })));
+    const conn = {
+      query: sinon.stub().callsFake(async (soql: string) => {
+        if (soql.includes('FROM PermissionSetAssignment')) {
+          return {
+            records: [
+              { Id: '0PaRem1', AssigneeId: '0051', PermissionSetId: '0PS000000000099' },
+              { Id: '0PaRem2', AssigneeId: '0051', PermissionSetGroupId: '0PG000000000099' },
+            ],
+          };
+        }
+        if (soql.includes('FROM GroupMember')) {
+          return {
+            records: [
+              { Id: '011Rem1', UserOrGroupId: '0051', GroupId: '00G000000000099', Group: { Type: 'Regular' } },
+              { Id: '011Rem2', UserOrGroupId: '0051', GroupId: '00G000000000098', Group: { Type: 'Queue' } },
+            ],
+          };
+        }
+        return { records: [] };
+      }),
+      sobject: sinon.stub().returns({ delete: remove }),
+    } as never;
+    const plan = makePlan({
+      permissionSetMode: 'sync',
+      permissionSetGroupMode: 'sync',
+      publicGroupMode: 'sync',
+      queueMode: 'sync',
+    });
+
+    const result = await applySavedPlan({
+      conn,
+      outcome: { plan, success: true, id: '0051', errors: [] },
+      refs: syncRefs,
+    });
+
+    expect(result.status).to.equal('created');
+    expect(result.actions).to.include.members([
+      'removedPermissionSet',
+      'removedPermissionSetGroup',
+      'removedPublicGroupMember',
+      'removedQueueMember',
+    ]);
+    expect('grants' in result).to.equal(false);
+  });
+
+  it('clears prior grants when applySavedPlan is called again on the same plan', async () => {
+    const query = sinon.stub().resolves({ records: [] });
+    const create = sinon.stub().resolves([{ id: '0Pa1', success: true, errors: [] }]);
+    const conn = { query, sobject: sinon.stub().returns({ create }) } as never;
+    const assignmentRowsByUser = new Map([['user0', { assignments: [], memberships: [] }]]);
+    const plan = existingPlans(1)[0];
+    const outcome = { plan, success: true, id: 'user0', errors: [] };
+    const frozenLoginIdsByUser = new Map<string, string[]>([['user0', []]]);
+
+    const first = await applySavedPlan({ conn, outcome, refs, assignmentRowsByUser, frozenLoginIdsByUser });
+    query.callsFake(async (soql: string) =>
+      soql.includes('FROM PermissionSetAssignment')
+        ? { records: [{ Id: '0Pa1', AssigneeId: 'user0', PermissionSetId: '0PS000000000001' }] }
+        : { records: [] }
+    );
+    const second = await applySavedPlan({ conn, outcome, refs, assignmentRowsByUser, frozenLoginIdsByUser });
+
+    expect(first.grants).to.deep.equal([
+      { type: 'Permission Set', targetId: '0PS000000000001', refs: ['Perm'], assignmentId: '0Pa1' },
+    ]);
+    expect('grants' in second).to.equal(false);
   });
 });

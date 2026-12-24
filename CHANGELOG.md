@@ -5,14 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [Unreleased]
+
+## [0.10.0] - 2026-12-24
+
+### Added
+
+- Provision apply results now report each assignment the run created in a `grants` list on every user result, with the grant type, target Id, label, persona reference strings and created assignment Id
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed
+
 - Provisioning reads user assignment state in batches rather than one lookup at a time
 - Provisioning plans are consolidated into a single code path shared by provisioning commands
 - Interrupted apply operations keep the partial results they had already produced
 
 ### Security
+
 - Access queries escape values embedded in SOQL literals to prevent query injection
 
 ## [0.8.1] - 2026-12-15
@@ -24,11 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.8.0] - 2026-12-09
 
 ### Changed
+
 - SOQL reads now paginate through large result sets
 - sObject DML operations are chunked into batches
 - Frozen-login reads are batched into fewer queries
 
 ### Fixed
+
 - Provisioning role resolution is now deterministic, so the same input always produces the same role assignment
 
 ## [0.7.3] - 2026-11-30

@@ -27,6 +27,7 @@ import {
 } from '../src/index.js';
 import { WardenError } from '../src/errors.js';
 import { LifecycleError } from '../src/lifecycle/errors.js';
+import { publicProvisionResult } from '../src/useCases/provisionApply.js';
 
 const userFields = [
   { name: 'Username', createable: true, updateable: true, filterable: true, externalId: true },
@@ -973,6 +974,212 @@ describe('command use cases', () => {
       expect(partialResult.users[0].errors).to.deep.equal(['Operation cancelled.']);
       expect(partialResult.summary.failed).to.equal(1);
     }
+  });
+
+  it('forwards applied grants on provision.apply() success, interruption, and omits them when empty', async () => {
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes('FROM User WHERE'))
+        return { records: [{ Id: '005user', IsActive: true, Username: 'alice@example.test' }] };
+      if (soql.includes('FROM PermissionSet WHERE'))
+        return { records: [{ Id: '0PS000000000001', Name: 'Support_User', Label: 'Support User' }] };
+      if (soql.includes('FROM Group WHERE'))
+        return { records: [{ Id: '00G000000000001', DeveloperName: 'Support_Queue', Name: 'Support Queue' }] };
+      return { records: [] };
+    });
+    const planConn = { query, describe: sinon.stub().resolves({ fields: userFields }) } as never;
+    const plan = await provision.plan(planConn, {
+      usersDoc: { users: [{ Username: 'alice@example.test', match: 'Username', personas: ['support'] }] },
+      personasDoc: { personas: { support: { permissionSets: ['Support_User'], queues: ['Support_Queue'] } } },
+      fuzzyUsername: false,
+    });
+    expect('grants' in plan.preview.users[0]).to.equal(false);
+
+    const expectedGrants = [
+      {
+        type: 'Permission Set',
+        targetId: '0PS000000000001',
+        label: 'Support User',
+        refs: ['Support_User'],
+        assignmentId: '0PaPS1',
+      },
+      {
+        type: 'Queue',
+        targetId: '00G000000000001',
+        label: 'Support Queue',
+        refs: ['Support_Queue'],
+        assignmentId: '011Q1',
+      },
+    ];
+
+    const successConn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().callsFake((name: string) => {
+        if (name === 'User') return { update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) };
+        if (name === 'PermissionSetAssignment')
+          return { create: sinon.stub().resolves([{ success: true, id: '0PaPS1', errors: [] }]) };
+        return { create: sinon.stub().resolves([{ success: true, id: '011Q1', errors: [] }]) };
+      }),
+    } as never;
+    const applied = await provision.apply(successConn, JSON.parse(JSON.stringify(plan)) as ProvisionPlan);
+    expect(applied.users[0].status).to.equal('updated');
+    expect(applied.users[0].grants).to.deep.equal(expectedGrants);
+
+    const controller = new AbortController();
+    const interruptedConn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().callsFake((name: string) => {
+        if (name === 'User') return { update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) };
+        if (name === 'PermissionSetAssignment')
+          return {
+            create: sinon.stub().callsFake(async () => {
+              controller.abort();
+              return [{ success: true, id: '0PaPS1', errors: [] }];
+            }),
+          };
+        return { create: sinon.stub().rejects(new Error('should not run')) };
+      }),
+    } as never;
+    try {
+      await provision.apply(interruptedConn, JSON.parse(JSON.stringify(plan)) as ProvisionPlan, {
+        signal: controller.signal,
+      });
+      expect.fail('Expected cancellation.');
+    } catch (error) {
+      expect((error as WardenError).code).to.equal('cancelled');
+      const { partialResult } = (error as WardenError).data as { partialResult: ProvisionResult };
+      expect(partialResult.users[0].status).to.equal('failed');
+      expect(partialResult.users[0].grants).to.deep.equal([expectedGrants[0]]);
+    }
+
+    const emptyPlan = await provision.plan(lifecycleConnection(), {
+      usersDoc: provisionDocument,
+      fuzzyUsername: false,
+    });
+    const emptyConn = {
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon
+        .stub()
+        .withArgs('User')
+        .returns({ update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) }),
+    } as never;
+    const emptyResult = await provision.apply(emptyConn, JSON.parse(JSON.stringify(emptyPlan)) as ProvisionPlan);
+    expect('grants' in emptyResult.users[0]).to.equal(false);
+
+    const projectedEmpty = publicProvisionResult({
+      planId: '0:alice:',
+      order: 0,
+      key: 'alice',
+      personas: [],
+      matchedBy: 'Username',
+      matchValue: 'alice@example.test',
+      matched: true,
+      status: 'updated',
+      actions: [],
+      errors: [],
+      grants: [],
+    });
+    expect('grants' in projectedEmpty).to.equal(false);
+  });
+
+  it('forwards applied grants on ProvisionUserUseCase.execute() success, partialResult, and omits them when empty', async () => {
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes('FROM User WHERE'))
+        return { records: [{ Id: '005user', IsActive: true, Username: 'alice@example.test' }] };
+      if (soql.includes('FROM PermissionSet WHERE'))
+        return { records: [{ Id: '0PS000000000001', Name: 'Support_User', Label: 'Support User' }] };
+      if (soql.includes('FROM Group WHERE'))
+        return { records: [{ Id: '00G000000000001', DeveloperName: 'Support_Queue', Name: 'Support Queue' }] };
+      return { records: [] };
+    });
+    const baseRequest = {
+      usersDoc: { users: [{ Username: 'alice@example.test', match: 'Username', personas: ['support'] }] },
+      personasDoc: { personas: { support: { permissionSets: ['Support_User'], queues: ['Support_Queue'] } } },
+      personasSupplied: true,
+      fuzzyUsername: false,
+    };
+    const expectedGrants = [
+      {
+        type: 'Permission Set',
+        targetId: '0PS000000000001',
+        label: 'Support User',
+        refs: ['Support_User'],
+        assignmentId: '0PaPS1',
+      },
+      {
+        type: 'Queue',
+        targetId: '00G000000000001',
+        label: 'Support Queue',
+        refs: ['Support_Queue'],
+        assignmentId: '011Q1',
+      },
+    ];
+
+    const dryRunResult = await new ProvisionUserUseCase().execute({
+      connection: { query, describe: sinon.stub().resolves({ fields: userFields }) } as never,
+      ...baseRequest,
+      dryRun: true,
+    });
+    expect('grants' in dryRunResult.users[0]).to.equal(false);
+
+    const successConn = {
+      query,
+      describe: sinon.stub().resolves({ fields: userFields }),
+      sobject: sinon.stub().callsFake((name: string) => {
+        if (name === 'User') return { update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) };
+        if (name === 'PermissionSetAssignment')
+          return { create: sinon.stub().resolves([{ success: true, id: '0PaPS1', errors: [] }]) };
+        return { create: sinon.stub().resolves([{ success: true, id: '011Q1', errors: [] }]) };
+      }),
+    } as never;
+    const applied = await new ProvisionUserUseCase().execute({
+      connection: successConn,
+      ...baseRequest,
+      dryRun: false,
+    });
+    expect(applied.users[0].status).to.equal('updated');
+    expect(applied.users[0].grants).to.deep.equal(expectedGrants);
+
+    const cause = new Error('socket hang up');
+    const failingConn = {
+      query,
+      describe: sinon.stub().resolves({ fields: userFields }),
+      sobject: sinon.stub().callsFake((name: string) => {
+        if (name === 'User') return { update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) };
+        if (name === 'PermissionSetAssignment')
+          return { create: sinon.stub().resolves([{ success: true, id: '0PaPS1', errors: [] }]) };
+        return { create: sinon.stub().rejects(cause) };
+      }),
+    } as never;
+    const error = await new ProvisionUserUseCase()
+      .execute({
+        connection: failingConn,
+        ...baseRequest,
+        dryRun: false,
+      })
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown as WardenError
+      );
+    expect(error).to.include({ code: 'dml-failed' });
+    const { partialResult } = error?.data as { partialResult: ProvisionResult };
+    expect(partialResult.users[0].status).to.equal('failed');
+    expect(partialResult.users[0].grants).to.deep.equal([expectedGrants[0]]);
+
+    const emptyConn = {
+      ...(lifecycleConnection() as object),
+      sobject: sinon
+        .stub()
+        .withArgs('User')
+        .returns({ update: sinon.stub().resolves([{ success: true, id: '005user', errors: [] }]) }),
+    } as never;
+    const emptyResult = await new ProvisionUserUseCase().execute({
+      connection: emptyConn,
+      usersDoc: { users: [{ Username: 'alice@example.test', match: 'Username' }] },
+      personasSupplied: false,
+      fuzzyUsername: false,
+      dryRun: false,
+    });
+    expect('grants' in emptyResult.users[0]).to.equal(false);
   });
 
   it('keeps created users and cleans up after a cancellation between bulk create batches', async () => {
