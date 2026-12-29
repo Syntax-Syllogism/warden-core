@@ -37,12 +37,14 @@ export const pushErrors = (errors: string[], saveResults: SaveResult | SaveResul
 
 export { esc, soqlIn } from './soql.js';
 
-export const batch = <T>(items: T[], size: number): T[][] =>
-  items.reduce<T[][]>((groups, item, index) => {
+export const batch = <T>(items: T[], size: number): T[][] => {
+  if (size <= 0) throw new Error('size must be greater than 0');
+  return items.reduce<T[][]>((groups, item, index) => {
     if (index % size === 0) groups.push([]);
     groups[groups.length - 1].push(item);
     return groups;
   }, []);
+};
 
 export const runBatches = async <T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> => {
   const itemBatches = batch(items, size);

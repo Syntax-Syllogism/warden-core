@@ -139,9 +139,11 @@ so its live summary does not include planned license shortfalls.
 
 ## Warnings and errors
 
-Missing Salesforce references and license shortfalls are warnings on the
-planning result. A `role` reference matches a UserRole `DeveloperName` first,
-and falls back to `Name` only when no `DeveloperName` matches. If a reference
+Reference names are compared case-insensitively, and resolved entries and
+warnings keep each reference exactly as written. Missing Salesforce references
+and license shortfalls are warnings on the planning result. A `role` reference
+matches a UserRole `DeveloperName` first, and falls back to `Name` only when no
+`DeveloperName` matches. If a reference
 still matches more than one role Id, the warning lists every candidate Id and
 the chosen one. The chosen Id is the `DeveloperName` match, or the lowest
 candidate Id when only `Name` matches. The front end decides how to handle these

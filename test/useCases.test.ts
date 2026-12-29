@@ -190,7 +190,9 @@ describe('command use cases', () => {
     } catch (error) {
       expect(error).to.be.instanceOf(WardenError);
       expect(error).to.have.property('code', 'cancelled');
-      expect(error).to.have.deep.property('data', { completedResults });
+      const { data } = error as { data: { completedResults: unknown; partialResult: { summary: unknown } } };
+      expect(data.completedResults).to.deep.equal(completedResults);
+      expect(data.partialResult.summary).to.deep.equal({ total: 200, changed: 199, unchanged: 0, failed: 1 });
     }
     sinon.assert.calledOnceWithExactly(
       update,
@@ -1559,6 +1561,31 @@ describe('command use cases', () => {
     });
     expect(JSON.parse(JSON.stringify(plan.preview))).to.deep.equal(JSON.parse(JSON.stringify(expected)));
     expect(plan.preview.users[0].status).to.equal('failed');
+  });
+
+  it('restores from a snapshot doc or a snapshot file path', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'warden-restore-'));
+    try {
+      const snapshotPath = join(directory, 'snapshot.json');
+      await writeFile(snapshotPath, JSON.stringify(restoreDocument), 'utf8');
+      const fromDocument = await restore.plan(lifecycleConnection(), { snapshotDoc: restoreDocument });
+      const fromPath = await restore.plan(lifecycleConnection(), { snapshotPath });
+      expect(JSON.parse(JSON.stringify(fromPath))).to.deep.equal(JSON.parse(JSON.stringify(fromDocument)));
+      expect(fromPath.users).to.have.length(1);
+      expect(fromPath.users[0].preview.status).to.equal('unchanged');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('requires a snapshot document or path when restoring', async () => {
+    try {
+      await restore.plan(lifecycleConnection(), {});
+      expect.fail('Expected missing snapshot error.');
+    } catch (error) {
+      expect(error).to.be.instanceOf(Error);
+      expect((error as Error).message).to.equal('A snapshot document or path is required.');
+    }
   });
 
   it('preserves restore identity review, mismatch warnings, and unchanged no-op previews', async () => {

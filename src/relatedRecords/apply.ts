@@ -1,7 +1,7 @@
 import type { Connection } from '@salesforce/core';
 import { queryAll } from '../shared/soql.js';
-import { asArray, batch, soqlIn, formatSaveError, type SaveResult } from '../shared/sfUtils.js';
-import { RELATED_DML_CHUNK_SIZE } from './plan.js';
+import { asArray, soqlIn, formatSaveError, type SaveResult } from '../shared/sfUtils.js';
+import { chunkedDml } from '../shared/dml.js';
 import { isAbsent } from './sources.js';
 import { matchQueryBatches } from './queries.js';
 import type { RelatedRecordPlan, RelatedRecordResult, AppliedRelatedRecordResult } from './types.js';
@@ -94,18 +94,24 @@ const recordOutcome = (
 
 const runPartitionedDml = async (
   writes: PendingWrite[],
-  operation: (payloads: JsonRecord[]) => Promise<SaveResult | SaveResult[]>,
+  operation: (payloads: JsonRecord[], options: { allOrNone: false }) => Promise<SaveResult | SaveResult[]>,
   resultsByPlanId: Map<string, AppliedRelatedRecordResult[]>,
-  beforeBatch: () => void = (): void => undefined
+  beforeBatch: () => void
 ): Promise<void> => {
-  const partitions = batch(writes, RELATED_DML_CHUNK_SIZE);
-  for (const partition of partitions) {
-    beforeBatch();
-    // Ordered requests: each partition is at most 200 records, matching the User save shape.
-    // eslint-disable-next-line no-await-in-loop
-    const saveResults = asArray(await operation(partition.map((write) => write.payload)));
-    partition.forEach((write, idx) => recordOutcome(write, saveResults[idx], resultsByPlanId));
-  }
+  await chunkedDml(
+    writes,
+    async (partition, options) => {
+      const saveResults = asArray(
+        await operation(
+          partition.map((write) => write.payload),
+          options
+        )
+      );
+      partition.forEach((write, idx) => recordOutcome(write, saveResults[idx], resultsByPlanId));
+      return saveResults;
+    },
+    beforeBatch
+  );
 };
 
 /**
@@ -156,7 +162,7 @@ export const applyRelatedPhase = async (
     if (creates.length > 0) {
       await runPartitionedDml(
         creates,
-        (payloads) => conn.sobject(sobject).create(payloads, { allOrNone: false }),
+        (payloads, dmlOptions) => conn.sobject(sobject).create(payloads, dmlOptions),
         resultsByPlanId,
         beforeBatch
       );
@@ -164,8 +170,8 @@ export const applyRelatedPhase = async (
     if (updates.length > 0) {
       await runPartitionedDml(
         updates,
-        (payloads) =>
-          conn.sobject(sobject).update(payloads as Array<JsonRecord & { Id: string }>, { allOrNone: false }),
+        (payloads, dmlOptions) =>
+          conn.sobject(sobject).update(payloads as Array<JsonRecord & { Id: string }>, dmlOptions),
         resultsByPlanId,
         beforeBatch
       );

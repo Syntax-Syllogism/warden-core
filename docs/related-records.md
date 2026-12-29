@@ -55,8 +55,8 @@ planning errors in either phase prevent that user's entire write workflow.
 On create, the match field is always written. A configured record type is
 written only on create; a matched record with a different record type fails
 the user rather than being retagged. A matched record with no planned fields
-is reported as `matched`; otherwise the live phase creates or updates it in
-batches of at most 200 records per sObject.
+is reported as `matched`; otherwise the live phase creates or updates it
+through `chunkedDml` in sequential batches of at most 200 records per sObject.
 `sync` sends the configured fields even when their values already match.
 
 The result distinguishes dry-run actions (`wouldCreate`, `wouldUpdate`,
@@ -129,10 +129,12 @@ the before stage and prevents the User save. `linkUser` is only permitted on
 `before`; two selected relationships claiming the same User field fail that
 user before any DML.
 
-Before and after writes run separately per object, in partial-success batches
-of at most 200 rows. A before failure prevents that user's save while other
-users proceed. Live results retain before entries ahead of after entries,
-including successful before writes when the User save subsequently fails. Created
+Before and after writes run separately per object through `chunkedDml` in
+partial-success batches of at most 200 rows. A before failure prevents that
+user's save while other users proceed. A cancellation check or thrown batch
+stops later batches while results confirmed before it remain in the partial
+results. Live results retain before entries ahead of after entries, including
+successful before writes when the User save subsequently fails. Created
 before records remain by default when the User save fails. A dry-run plan performs
 validation, lookups, matching and license reads with zero DML. Both provisioning APIs implement these stages.
 
@@ -153,9 +155,9 @@ record linked to a successfully saved User is kept and reported as `skipped`
 with an explanatory `detail`, including Person Accounts whose generated
 Contact supplies `User.ContactId`. The User is never deleted or reverted.
 
-Eligible after records are deleted before before records, in requests of at
-most 200 ids per sObject with `allOrNone: false`. Cleanup appends `deleted`
-(`applied`) or `deleteFailed` (`failed`, with an error) to the existing
+Eligible after records are deleted before before records, in `chunkedDml`
+requests of at most 200 ids per sObject with `allOrNone: false`. Cleanup appends
+`deleted` (`applied`) or `deleteFailed` (`failed`, with an error) to the existing
 `users[].relatedRecords` history. Original failures and summary counters remain
 unchanged; ownership tracking stays internal and CSV columns do not change.
 

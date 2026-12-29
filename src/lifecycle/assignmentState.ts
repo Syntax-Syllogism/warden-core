@@ -1,6 +1,6 @@
 import type { Connection } from '@salesforce/core';
-import { batch, coerceToString, runBatches, soqlIn } from '../shared/sfUtils.js';
-import { queryAll } from '../shared/soql.js';
+import { batch, coerceToString, runBatches } from '../shared/sfUtils.js';
+import { queryAll, soqlIn } from '../shared/soql.js';
 import type { LabelBundle } from './types.js';
 
 export type UserLoginRow = {

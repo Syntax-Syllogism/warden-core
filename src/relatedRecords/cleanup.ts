@@ -1,8 +1,8 @@
 import type { Connection } from '@salesforce/core';
-import { asArray, batch, formatSaveError, type SaveResult } from '../shared/sfUtils.js';
+import { chunkedDml } from '../shared/dml.js';
+import { asArray, formatSaveError, type SaveResult } from '../shared/sfUtils.js';
 import { provisioningMessage } from '../provisioning/messages.js';
 import type { OrderedUserResult, UserPlan } from '../provisioning/userPlan.js';
-import { RELATED_DML_CHUNK_SIZE } from './plan.js';
 import type { AppliedRelatedRecordResult, RelatedMessage, RelatedRecordPlan, RelatedRecordResult } from './types.js';
 
 export type CleanupEntry = {
@@ -65,20 +65,17 @@ export const cleanupFailedPlans = async (
     const phaseCandidates = candidates.filter((candidate) => candidate.result.phase === phase);
     const sobjects = [...new Set(phaseCandidates.map((candidate) => candidate.result.sobject))];
     for (const sobject of sobjects) {
-      for (const partition of batch(
-        phaseCandidates.filter((candidate) => candidate.result.sobject === sobject),
-        RELATED_DML_CHUNK_SIZE
-      )) {
+      const forSobject = phaseCandidates.filter((candidate) => candidate.result.sobject === sobject);
+      // eslint-disable-next-line no-await-in-loop -- Deletes must preserve phase dependency order.
+      await chunkedDml(forSobject, async (partition, dmlOptions) => {
         let outcomes: SaveResult[];
         try {
-          /* eslint-disable no-await-in-loop -- Deletes must preserve phase dependency order. */
           outcomes = asArray(
             (await conn.sobject(sobject).delete(
               partition.map((candidate) => candidate.recordId),
-              { allOrNone: false }
+              dmlOptions
             )) as SaveResult[]
           );
-          /* eslint-enable no-await-in-loop */
         } catch (error) {
           outcomes = partition.map(() => ({
             success: false,
@@ -100,7 +97,8 @@ export const cleanupFailedPlans = async (
                 }),
           });
         });
-      }
+        return outcomes;
+      });
     }
   }
   return results;

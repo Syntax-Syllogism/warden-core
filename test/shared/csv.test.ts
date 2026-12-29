@@ -171,6 +171,13 @@ describe('shared csv output', () => {
     });
   });
 
+  it('parses numeric and negative boolean spellings', async () => {
+    await withCsv('IsActive\n1\n0\nno\n', async (path) => {
+      const users = (await readCsvUsers(path, fieldMap)).users;
+      expect(users.map((user) => user.IsActive)).to.deep.equal([true, false, false]);
+    });
+  });
+
   it('supports a custom list delimiter and omits empty cells', async () => {
     await withCsv('personas,LastName\n"ops | support",\n', async (path) => {
       const users = (await readCsvUsers(path, fieldMap, '|')).users;

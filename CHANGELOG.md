@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
+### Fixed
+
+- Freeze and unfreeze carry `data.partialResult` when cancelled between batches or when a later batch throws, listing the users needing no change plus those with a save result. Users with no result are left out; after a thrown write, those in the failing batch may still have been changed
+- Fixed reference casing resolution and DML chunking
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

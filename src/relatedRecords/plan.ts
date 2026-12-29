@@ -10,9 +10,6 @@ import type { RelatedCatalog, RelatedMessage, RelatedRecordPlan, RelationshipDef
 import { matchQueryBatches } from './queries.js';
 import { resolveRelatedContext } from './context.js';
 
-/** Salesforce accepts at most 200 records per create/update request. */
-export const RELATED_DML_CHUNK_SIZE = 200;
-
 type ExistingRelatedRecord = Record<string, unknown> & { Id: string; RecordTypeId?: string | null };
 
 type MatchGroupKey = string;

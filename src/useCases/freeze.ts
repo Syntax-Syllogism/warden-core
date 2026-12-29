@@ -14,7 +14,7 @@ import {
 import { checkCancelled, endProgress, startProgress, type UseCaseContext, type WriteUseCase } from '../useCase.js';
 import { coerceToString, type SaveResult } from '../shared/sfUtils.js';
 import { queryAllInChunks, soqlIn } from '../shared/soql.js';
-import { chunkedDml, withErrorData } from '../shared/dml.js';
+import { chunkedDml, completedResultsOf, withErrorData } from '../shared/dml.js';
 import { descriptor, resolveTargetSelection, runRead } from './shared.js';
 
 const freezePlan = async (
@@ -63,6 +63,15 @@ export type FreezePlan = {
   warnings: string[];
 };
 
+const lifecycleResult = (users: LifecycleUserResult[]): LifecycleResult => ({
+  summary: summarizeLifecycle(users),
+  users,
+});
+
+/**
+ * A cancellation or thrown write after something was written rejects with `data.partialResult`:
+ * the users needing no write plus those with a save result.
+ */
 const applyFreezePlan = async (conn: Connection, plan: FreezePlan, ctx?: UseCaseContext): Promise<LifecycleResult> => {
   startProgress(ctx, 'apply');
   const users = plan.users.map((user) => ({
@@ -72,14 +81,8 @@ const applyFreezePlan = async (conn: Connection, plan: FreezePlan, ctx?: UseCase
     errors: [...user.errors],
     warnings: [...user.warnings],
   }));
-  let results: SaveResult[] = [];
-  if (plan.updates.length > 0) {
-    results = await chunkedDml(
-      plan.updates.map((update) => update.row),
-      (chunk, options) => conn.sobject('UserLogin').update(chunk, options),
-      () => checkCancelled(ctx)
-    );
-    results.forEach((saveResult, index) => {
+  const record = (saveResults: SaveResult[]): void =>
+    saveResults.forEach((saveResult, index) => {
       const user = users[plan.updates[index].resultIndex];
       if (saveResult.success) {
         user.status = 'changed';
@@ -89,8 +92,26 @@ const applyFreezePlan = async (conn: Connection, plan: FreezePlan, ctx?: UseCase
         user.errors.push(...(saveResult.errors ?? []).map((error) => error.message ?? coerceToString(error)));
       }
     });
+  let results: SaveResult[] = [];
+  if (plan.updates.length > 0) {
+    try {
+      results = await chunkedDml(
+        plan.updates.map((update) => update.row),
+        (chunk, options) => conn.sobject('UserLogin').update(chunk, options),
+        () => checkCancelled(ctx)
+      );
+    } catch (error) {
+      const completed = completedResultsOf(error);
+      if (!completed) throw error;
+      record(completed);
+      // Rows past the completed ones were never sent or have an unknown outcome.
+      const unreported = new Set(plan.updates.slice(completed.length).map((update) => update.resultIndex));
+      const partialResult = lifecycleResult(users.filter((_, index) => !unreported.has(index)));
+      throw withErrorData(error, { partialResult });
+    }
+    record(results);
   }
-  const result: LifecycleResult = { summary: summarizeLifecycle(users), users };
+  const result = lifecycleResult(users);
   try {
     endProgress(ctx);
   } catch (error) {

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
+import { driftedFiles } from './schema-drift.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outputDirectory = join(root, 'schemas');
@@ -18,6 +19,7 @@ const sortKeys = (value) => {
   );
 };
 
+// The only list of generated schemas: add an entry here for a new document type.
 const schemaModules = [
   ['persona-definitions', 'personaDefinitions', 'personaDefinitionsFileSchema'],
   ['users-definition', 'usersDefinition', 'usersDefinitionFileSchema'],
@@ -42,4 +44,17 @@ for (const [name, moduleName, exportName] of schemaModules) {
     `${JSON.stringify(sortKeys(document), null, 2)}\n`,
     'utf8'
   );
+}
+
+if (process.argv.includes('--check')) {
+  // Read the directory rather than the list, so stray untracked schema files fail too.
+  const files = (await readdir(outputDirectory)).filter((file) => file.endsWith('.schema.json'));
+  const drifted = driftedFiles(
+    files.map((file) => `schemas/${file}`),
+    root
+  );
+  if (drifted.length) {
+    console.error(`Generated schemas are stale or untracked; review and \`git add\` them:\n${drifted.join('\n')}`);
+    process.exitCode = 1;
+  }
 }

@@ -69,6 +69,8 @@ const resolveByIdOrName = async ({
   labels,
 }: ResolveByIdOrNameOptions): Promise<Map<string, string>> => {
   const resolved = new Map<string, string>();
+  const idsByKey = new Map<string, string>();
+  const idsByNameKey = new Map<string, string>();
   const fields = ['Id', nameField, labelField].filter((field): field is string => Boolean(field));
   const ids = [...idOrNameRefs].filter(
     (ref) => isSalesforceId(ref) && (!idPrefixes || idPrefixes.includes(ref.slice(0, 3)))
@@ -80,7 +82,7 @@ const resolveByIdOrName = async ({
       return `SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`;
     });
     for (const row of rows) {
-      resolved.set(row.Id as string, row.Id as string);
+      idsByKey.set((row.Id as string).toLowerCase(), row.Id as string);
       addReferenceLabel(labels, row, nameField, labelField, type);
     }
   }
@@ -90,12 +92,15 @@ const resolveByIdOrName = async ({
       return `SELECT ${fields.join(', ')} FROM ${table} WHERE ${where}`;
     });
     for (const row of rows) {
-      resolved.set(row[nameField] as string, row.Id as string);
+      const name = row[nameField];
+      if (name) idsByNameKey.set(name.toLowerCase(), row.Id as string);
       addReferenceLabel(labels, row, nameField, labelField, type);
     }
   }
   for (const ref of idOrNameRefs) {
-    if (!resolved.has(ref)) warnings.push(provisioningMessage('warningReferenceMissing', [table, ref]));
+    const id = isSalesforceId(ref) ? idsByKey.get(ref.toLowerCase()) : idsByNameKey.get(ref.toLowerCase());
+    if (id) resolved.set(ref, id);
+    else warnings.push(provisioningMessage('warningReferenceMissing', [table, ref]));
   }
   return resolved;
 };
@@ -111,36 +116,41 @@ const resolveByRoleRef = async (
   const resolved = new Map<string, string>();
   const matchingIds = new Map<string, Set<string>>();
   const ids = [...refs].filter((ref) => isSalesforceId(ref) && ref.startsWith('00E'));
-  const names = new Set([...refs].filter((ref) => !isSalesforceId(ref)));
+  const names = [...refs].filter((ref) => !isSalesforceId(ref));
+  const namesByKey = new Map<string, string[]>();
+  for (const ref of names) {
+    const key = ref.toLowerCase();
+    namesByKey.set(key, [...(namesByKey.get(key) ?? []), ref]);
+  }
   if (ids.length > 0) {
     const rows = await queryAllInChunks<Record<string, string | undefined>>(
       conn,
       ids,
       (chunk) => `SELECT Id, DeveloperName, Name FROM UserRole WHERE Id IN (${soqlIn(chunk)})`
     );
-    for (const row of rows) {
-      resolved.set(row.Id as string, row.Id as string);
-      addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');
+    const idsByKey = new Map(rows.map((row) => [(row.Id as string).toLowerCase(), row.Id as string]));
+    for (const ref of ids) {
+      const id = idsByKey.get(ref.toLowerCase());
+      if (id) resolved.set(ref, id);
     }
+    for (const row of rows) addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');
   }
-  if (names.size > 0) {
-    const rows = await queryAllInChunks<{ Id: string; DeveloperName: string; Name: string }>(
-      conn,
-      [...names],
-      (chunk) => {
-        const inClause = soqlIn(chunk);
-        return `SELECT Id, DeveloperName, Name FROM UserRole WHERE DeveloperName IN (${inClause}) OR Name IN (${inClause})`;
-      }
-    );
+  if (names.length > 0) {
+    const rows = await queryAllInChunks<{ Id: string; DeveloperName: string; Name: string }>(conn, names, (chunk) => {
+      const inClause = soqlIn(chunk);
+      return `SELECT Id, DeveloperName, Name FROM UserRole WHERE DeveloperName IN (${inClause}) OR Name IN (${inClause})`;
+    });
     rows.sort((left, right) => compareRoleIds(left.Id, right.Id));
     for (const field of ['DeveloperName', 'Name'] as const) {
       for (const row of rows) {
-        const ref = row[field];
-        if (!names.has(ref)) continue;
-        if (!resolved.has(ref)) resolved.set(ref, row.Id);
-        const matches = matchingIds.get(ref) ?? new Set<string>();
-        matches.add(row.Id);
-        matchingIds.set(ref, matches);
+        const matchingRefs = namesByKey.get(row[field].toLowerCase());
+        if (!matchingRefs) continue;
+        for (const ref of matchingRefs) {
+          if (!resolved.has(ref)) resolved.set(ref, row.Id);
+          const matches = matchingIds.get(ref) ?? new Set<string>();
+          matches.add(row.Id);
+          matchingIds.set(ref, matches);
+        }
       }
     }
     for (const row of rows) addReferenceLabel(labels, row, 'DeveloperName', 'Name', 'UserRole');

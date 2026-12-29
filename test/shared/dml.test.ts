@@ -4,9 +4,48 @@ import { WardenError } from '../../src/errors.js';
 import { runAssignmentCreates, runRecordUpdate } from '../../src/lifecycle/dmlRunner.js';
 import type { LifecycleUserResult } from '../../src/lifecycle/types.js';
 import { chunkedDml, withErrorData } from '../../src/shared/dml.js';
-import type { SaveResult } from '../../src/shared/sfUtils.js';
+import { batch, type SaveResult } from '../../src/shared/sfUtils.js';
+
+describe('batch', () => {
+  it('rejects non-positive sizes and handles empty, 200, and 201 item boundaries', () => {
+    expect(() => batch([1], 0)).to.throw('size must be greater than 0');
+    expect(() => batch([1], -1)).to.throw('size must be greater than 0');
+    expect(batch([], 200)).to.deep.equal([]);
+    expect(
+      batch(
+        Array.from({ length: 200 }, (_, index) => index),
+        200
+      ).map((chunk) => chunk.length)
+    ).to.deep.equal([200]);
+    expect(
+      batch(
+        Array.from({ length: 201 }, (_, index) => index),
+        200
+      ).map((chunk) => chunk.length)
+    ).to.deep.equal([200, 1]);
+  });
+});
 
 describe('chunked DML', () => {
+  it('issues no write for an empty list and keeps boundaries at 200 and 201 rows', async () => {
+    const emptyWrite = sinon.spy(async () => []);
+    expect(await chunkedDml([], emptyWrite)).to.deep.equal([]);
+    expect(emptyWrite.called).to.equal(false);
+
+    for (const length of [200, 201]) {
+      const write = sinon
+        .stub()
+        .callsFake(async (chunk: number[]) => chunk.map((id) => ({ success: true, id: String(id), errors: [] })));
+      // eslint-disable-next-line no-await-in-loop
+      const results = await chunkedDml(
+        Array.from({ length }, (_, index) => index),
+        write
+      );
+      expect(write.args.map(([chunk]) => (chunk as number[]).length)).to.deep.equal(length === 200 ? [200] : [200, 1]);
+      expect(results).to.have.length(length);
+    }
+  });
+
   it('writes sequential batches and keeps a failed row at its original index', async () => {
     const ids = Array.from({ length: 450 }, (_, index) => String(index));
     const failedIndex = 225;

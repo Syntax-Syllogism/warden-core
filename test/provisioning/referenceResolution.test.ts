@@ -95,4 +95,29 @@ describe('provisioning referenceResolution', () => {
     });
     expect(refs.warnings).to.deep.equal(['Profile reference "00G000000000003" was not found.']);
   });
+
+  it('matches role names case-insensitively while keeping the original ref in warnings', async () => {
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes('FROM UserRole')) {
+        return {
+          records: [
+            { Id: '00E000000000001', DeveloperName: 'Sales', Name: 'Sales' },
+            { Id: '00E000000000002', DeveloperName: 'Support', Name: 'Support' },
+          ],
+        };
+      }
+      return { records: [] };
+    });
+    const refs = await resolveReferences(
+      { query, queryMore: sinon.stub() } as never,
+      {
+        seller: { role: 'sales' },
+        support: { role: 'support_typo' },
+      },
+      []
+    );
+
+    expect(refs.rolesByRef.get('sales')).to.equal('00E000000000001');
+    expect(refs.warnings).to.deep.equal(['UserRole reference "support_typo" was not found.']);
+  });
 });

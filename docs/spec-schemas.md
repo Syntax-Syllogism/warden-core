@@ -137,15 +137,12 @@ document root. The throwing parsers expose the same issues on the
 
 ## Generating the artifacts
 
-`npm run build` compiles the TypeScript schemas and regenerates all six files:
-
-- `schemas/persona-definitions.schema.json`
-- `schemas/users-definition.schema.json`
-- `schemas/related-catalog.schema.json`
-- `schemas/snapshot.schema.json`
-- `schemas/conformance-fixture.schema.json`
-- `schemas/revocation-fixture.schema.json`
+`npm run build` compiles the TypeScript schemas and regenerates one
+`schemas/*.schema.json` file for each entry listed in
+`scripts/gen-json-schema.mjs`.
 
 Run `npm run schemas:check` when changing a schema or its descriptions. It
-regenerates the artifacts and fails if the checked-in `schemas/` files differ.
-Keep generated schema changes in the same commit as their source Zod changes.
+regenerates the artifacts and fails if a `schemas/*.schema.json` file is
+untracked (including one for a newly added type) or differs from what is staged;
+`git add` an intended schema change to pass it. Keep generated schema changes in
+the same commit as their source Zod changes.

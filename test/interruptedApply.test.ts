@@ -590,3 +590,91 @@ describe('interrupted restore apply', () => {
     expect(await rejection(restore.apply({ sobject: () => ({ update }) } as never, plan()))).to.equal(cause);
   });
 });
+
+describe('interrupted freeze and unfreeze', () => {
+  const user = (key: string, status: 'planned' | 'unchanged' | 'failed') => ({
+    key,
+    status,
+    actions: [],
+    skipped: [],
+    warnings: [],
+    errors: [],
+  });
+
+  /** A user needing no write, then `count` users with one login update each. */
+  const loginPlan = (direction: 'freeze' | 'unfreeze', count: number): FreezePlan => ({
+    direction,
+    users: [user('untouched', 'unchanged'), ...ids(count, 'u').map((key) => user(key, 'planned'))],
+    updates: ids(count, '0LL').map((Id, index) => ({
+      resultIndex: index + 1,
+      row: { Id, IsFrozen: direction === 'freeze' },
+      actionKey: direction === 'freeze' ? 'frozen' : 'unfrozen',
+    })),
+    warnings: [],
+  });
+
+  const firstBatch = async (rows: unknown[]) => [
+    { success: false, errors: [{ message: 'Locked' }] },
+    ...saved(rows.slice(1), '0LL'),
+  ];
+  const connection = (update: sinon.SinonStub) => ({ sobject: () => ({ update }) } as never);
+
+  /** The untouched user and the first batch of 200; nothing for the rows after it. */
+  const expectFirstBatchOnly = (error: WardenError): void => {
+    const { partialResult, completedResults } = error.data as {
+      partialResult: LifecycleResult;
+      completedResults: unknown[];
+    };
+    expect(completedResults).to.have.length(200);
+    expect(partialResult.users.map(({ key }) => key)).to.deep.equal(['untouched', ...ids(200, 'u')]);
+    expect(partialResult.summary).to.deep.equal({ total: 201, changed: 199, unchanged: 1, failed: 1 });
+    expect(partialResult.users[1].errors).to.deep.equal(['Locked']);
+    expect(partialResult.users[2].status).to.equal('changed');
+  };
+
+  for (const useCase of [freeze, unfreeze]) {
+    const direction = useCase === freeze ? 'freeze' : 'unfreeze';
+
+    it(`reports the users written when ${direction} is cancelled between batches`, async () => {
+      const controller = new AbortController();
+      const update = sinon.stub().callsFake(async (rows: unknown[]) => {
+        controller.abort();
+        return firstBatch(rows);
+      });
+
+      const error = await rejection(
+        useCase.apply(connection(update), loginPlan(direction, 201), { signal: controller.signal })
+      );
+
+      expect(error.code).to.equal('cancelled');
+      expect(update.callCount).to.equal(1);
+      expectFirstBatchOnly(error);
+    });
+
+    it(`reports the users written when a later ${direction} batch throws`, async () => {
+      const cause = new Error('socket hang up');
+      const update = sinon.stub().onFirstCall().callsFake(firstBatch).onSecondCall().rejects(cause);
+
+      const error = await rejection(useCase.apply(connection(update), loginPlan(direction, 401)));
+
+      expect(error).to.include({ code: 'dml-failed', message: 'socket hang up' });
+      expectFirstBatchOnly(error);
+    });
+
+    it(`adds no partial result when ${direction} stops before any write completes`, async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const cause = new Error('socket hang up');
+      const update = sinon.stub().rejects(cause);
+
+      const cancelled = await rejection(
+        useCase.apply(connection(update), loginPlan(direction, 201), { signal: controller.signal })
+      );
+      expect(cancelled.code).to.equal('cancelled');
+      expect(cancelled.data).to.equal(undefined);
+      expect(update.called).to.equal(false);
+
+      expect(await rejection(useCase.apply(connection(update), loginPlan(direction, 201)))).to.equal(cause);
+    });
+  }
+});

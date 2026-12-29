@@ -24,8 +24,10 @@ the source path and line where available.
 The `freeze` and `unfreeze` use cases use `FREEZE` or `UNFREEZE` to update
 `UserLogin.IsFrozen`. Their `plan()` methods report planned actions without
 DML; `apply()` uses partial-success handling, so each user's result can be
-changed or failed independently. Callers supply confirmation; core returns
-result data rather than printing.
+changed or failed independently. An apply interrupted after a batch completes
+rejects with `data.partialResult` and `completedResults`; see
+[interrupted applies](use-cases.md#interrupted-applies). Callers supply
+confirmation; core returns result data rather than printing.
 
 ## Strip
 

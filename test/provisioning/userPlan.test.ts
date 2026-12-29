@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { toUserResult, type UserPlan } from '../../src/provisioning/userPlan.js';
+import { appendCrossReferenceCandidates, toUserResult, type UserPlan } from '../../src/provisioning/userPlan.js';
 
 const makePlan = (existing?: UserPlan['existing']): UserPlan => ({
   planId: '1:alice:admin',
@@ -69,5 +69,38 @@ describe('provisioning userPlan', () => {
       if (testCase.expectedId) expect(result, testCase.name).to.have.property('id', testCase.expectedId);
       else expect(result, testCase.name).not.to.have.property('id');
     }
+  });
+
+  it('returns the original errors when none mention INVALID_CROSS_REFERENCE_KEY', () => {
+    const errors = ['Required field missing', 'DML failure'];
+    const result = appendCrossReferenceCandidates(errors, { Id: '005existing', ProfileId: '00eProfile' });
+
+    expect(result).to.equal(errors);
+  });
+
+  it('appends Id-suffixed target fields when a cross-reference error is present', () => {
+    const errors = ['first error', 'INVALID_CROSS_REFERENCE_KEY: bad ProfileId'];
+    const result = appendCrossReferenceCandidates(errors, {
+      Id: '005existing',
+      Name: 'Alice',
+      Identity: 'not a candidate',
+      Username: 'alice@example.test',
+      ProfileId: '00eProfile',
+      UserRoleId: '00rRole',
+      ManagerId: '005manager',
+    });
+
+    expect(result).to.deep.equal([
+      'first error',
+      'INVALID_CROSS_REFERENCE_KEY: bad ProfileId',
+      'Cross-reference update candidates for this user: ProfileId=00eProfile, UserRoleId=00rRole, ManagerId=005manager',
+    ]);
+  });
+
+  it('returns the original errors when cross-reference failures have no candidate fields', () => {
+    const errors = ['INVALID_CROSS_REFERENCE_KEY: bad lookup'];
+    const result = appendCrossReferenceCandidates(errors, { Id: '005existing', Name: 'Alice' });
+
+    expect(result).to.equal(errors);
   });
 });

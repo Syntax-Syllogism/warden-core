@@ -1,12 +1,12 @@
 # SOQL reads and DML batching
 
 Salesforce queries in warden-core go through the shared helpers in
-`src/shared/soql.ts`, and most sObject collection writes go through
-`chunkedDml` in `src/shared/dml.ts`. Call sites in `src/access`,
-`src/lifecycle`, `src/provisioning`, `src/relatedRecords`, `src/matching`, and
-`src/useCases/` use these rather than calling `conn.query` directly. The
-exception for writes is related-record writes and cleanup deletes, which call
-`conn.sobject(...)` directly in batches of `RELATED_DML_CHUNK_SIZE` (see
+`src/shared/soql.ts`, and sObject collection writes go through `chunkedDml`
+in `src/shared/dml.ts`. Call sites in `src/access`, `src/lifecycle`,
+`src/provisioning`, `src/relatedRecords`, `src/matching`, and `src/useCases/`
+use the SOQL helpers for reads, and collection-write call sites pass
+`chunkedDml` a callback that calls `conn.sobject(...)`; batching, DML options,
+and cancellation checks belong to `chunkedDml` (see
 [Writes: chunked DML](#writes-chunked-dml)). `src/access/soql.ts` and
 `src/shared/sfUtils.ts` re-export some of the same names for existing imports.
 
@@ -64,7 +64,7 @@ parsing the source, so other directories rely on review.
 
 `chunkedDml(rows, write, beforeChunk?)` in `src/shared/dml.ts`:
 
-- sends `rows` in sequential chunks of 200 (the sObject collection limit);
+- sends `rows` in sequential chunks of `DML_BATCH_SIZE` (200, the sObject collection limit);
 - always passes `{ allOrNone: false }`, so each row succeeds or fails on its
   own. Callers cannot request all-or-none through this helper;
 - calls `beforeChunk()` before each chunk. Use it for cancellation checks;
@@ -80,11 +80,9 @@ error carries.
 
 Callers that use `chunkedDml` include lifecycle `dmlRunner.ts` (create,
 update, delete), strip and restore record updates, freeze and unfreeze in
-`src/useCases/freeze.ts`, and provisioning `userSave.ts` (User create and update,
-PermissionSetAssignment, GroupMember, and UserLogin unfreeze). Related-record
-writes and cleanup deletes do not use `chunkedDml`. They partition by
-`RELATED_DML_CHUNK_SIZE` (200) in `src/relatedRecords/`, and they follow the
-same `allOrNone: false` rule.
+`src/useCases/freeze.ts`, provisioning `userSave.ts` (User create and update,
+PermissionSetAssignment and GroupMember create/delete, and UserLogin unfreeze),
+and related-record writes and cleanup deletes in `src/relatedRecords/`.
 
 ### Interrupted writes
 
@@ -111,7 +109,9 @@ the `partialResult` described in
 - `test/access/soql.test.ts` covers escaping, pagination, and chunking.
 - `test/access/soqlLiterals.test.ts` fails on an unescaped interpolation in a
   `src/access` SOQL literal.
-- `test/shared/dml.test.ts` covers chunk sizes, input order, and per-row
-  failures.
+- `test/shared/dml.test.ts` covers chunk sizes, input order, per-row failures,
+  interrupted writes, and `batch` size validation.
+- `test/relatedRecords/cleanup.test.ts` covers cleanup chunk boundaries,
+  ordering, and failure reporting.
 - `test/provisioning/userSave.test.ts` covers chunked User and assignment
   writes.

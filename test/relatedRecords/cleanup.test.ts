@@ -1,6 +1,7 @@
 /* eslint-disable camelcase -- Salesforce API names in fixtures. */
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { WardenError } from '../../src/errors.js';
 import { cleanupFailedPlans, type CleanupEntry } from '../../src/relatedRecords/cleanup.js';
 import { applyRelatedPhase } from '../../src/relatedRecords/apply.js';
 import type { AppliedRelatedRecordResult, RelatedRecordPlan } from '../../src/relatedRecords/types.js';
@@ -96,6 +97,122 @@ describe('related-record cleanup', () => {
     const results = await cleanupFailedPlans({ sobject: () => ({ delete: remove }) } as never, entries);
     expect(remove.getCalls().map((call) => (call.args[0] as string[]).length)).to.deep.equal([200, 50]);
     expect(results.get('249')?.[0]).to.include({ recordId: '003-249', action: 'deleted' });
+  });
+
+  it('handles zero, 200, and 201 cleanup records and keeps earlier chunks when a later delete fails', async () => {
+    const sobject = sinon.stub();
+    const empty = await cleanupFailedPlans({ sobject } as never, []);
+    expect(empty.size).to.equal(0);
+    expect(sobject.called).to.equal(false);
+
+    for (const length of [200, 201]) {
+      const remove = sinon.stub().callsFake(async (ids: string[]) => ids.map(() => ({ success: true, errors: [] })));
+      const entries = Array.from({ length }, (_, index) =>
+        entry([created('before', 'Contact', `003-${index}`)], { planId: String(index) })
+      );
+      // eslint-disable-next-line no-await-in-loop
+      const results = await cleanupFailedPlans({ sobject: () => ({ delete: remove }) } as never, entries);
+      expect(remove.args.map(([ids]) => (ids as string[]).length)).to.deep.equal(length === 200 ? [200] : [200, 1]);
+      expect(results.size).to.equal(length);
+    }
+
+    const remove = sinon.stub();
+    remove.onFirstCall().callsFake(async (ids: string[]) => ids.map(() => ({ success: true, errors: [] })));
+    remove.onSecondCall().rejects(new Error('offline'));
+    const entries = Array.from({ length: 201 }, (_, index) =>
+      entry([created('before', 'Contact', `003-${index}`)], { planId: String(index) })
+    );
+    const results = await cleanupFailedPlans({ sobject: () => ({ delete: remove }) } as never, entries);
+    expect(remove.callCount).to.equal(2);
+    expect(results.get('0')?.[0]).to.include({ action: 'deleted', status: 'applied' });
+    expect(results.get('199')?.[0]).to.include({ action: 'deleted', status: 'applied' });
+    expect(results.get('200')?.[0]).to.include({ action: 'deleteFailed', status: 'failed', error: 'offline' });
+  });
+
+  it('uses chunked DML boundaries for related writes and preserves completed chunks on interruption', async () => {
+    const makeEntries = (length: number) =>
+      Array.from({ length }, (_, index) => ({
+        planId: String(index),
+        relatedPlans: [
+          relatedPlan({
+            phase: 'after' as const,
+            matchValue: `EMP-${index}`,
+            fields: { External_Id__c: `EMP-${index}` },
+          }),
+        ],
+      }));
+
+    const untouched = sinon.stub();
+    const empty = await applyRelatedPhase({ sobject: untouched } as never, [], 'after');
+    expect(empty.size).to.equal(0);
+    expect(untouched.called).to.equal(false);
+
+    for (const length of [200, 201]) {
+      const create = sinon
+        .stub()
+        .callsFake(async (payloads: Array<Record<string, unknown>>) =>
+          payloads.map((_, index) => ({ success: true, id: `a01-${index}`, errors: [] }))
+        );
+      // eslint-disable-next-line no-await-in-loop
+      await applyRelatedPhase(
+        { sobject: () => ({ create, update: sinon.stub() }) } as never,
+        makeEntries(length),
+        'after'
+      );
+      expect(create.args.map(([payloads]) => (payloads as unknown[]).length)).to.deep.equal(
+        length === 200 ? [200] : [200, 1]
+      );
+    }
+
+    const controller = new AbortController();
+    const cancelledCreate = sinon.stub().callsFake(async (payloads: Array<Record<string, unknown>>) => {
+      controller.abort();
+      return payloads.map((_, index) => ({ success: true, id: `a01-${index}`, errors: [] }));
+    });
+    const cancelledResults = new Map<string, AppliedRelatedRecordResult[]>();
+    try {
+      await applyRelatedPhase(
+        { sobject: () => ({ create: cancelledCreate, update: sinon.stub() }) } as never,
+        makeEntries(201),
+        'after',
+        () => controller.signal.throwIfAborted(),
+        cancelledResults
+      );
+      expect.fail('Expected cancellation.');
+    } catch (error) {
+      expect(error).to.be.instanceOf(WardenError);
+      expect((error as WardenError).code).to.equal('cancelled');
+    }
+    expect(cancelledCreate.callCount).to.equal(1);
+    expect([...cancelledResults.keys()]).to.have.length(200);
+    expect(cancelledResults.get('199')?.[0]).to.include({ action: 'created', status: 'applied' });
+    expect(cancelledResults.has('200')).to.equal(false);
+
+    const failedCreate = sinon.stub();
+    failedCreate
+      .onFirstCall()
+      .callsFake(async (payloads: Array<Record<string, unknown>>) =>
+        payloads.map((_, index) => ({ success: true, id: `a01-${index}`, errors: [] }))
+      );
+    failedCreate.onSecondCall().rejects(new Error('socket down'));
+    const failedResults = new Map<string, AppliedRelatedRecordResult[]>();
+    try {
+      await applyRelatedPhase(
+        { sobject: () => ({ create: failedCreate, update: sinon.stub() }) } as never,
+        makeEntries(201),
+        'after',
+        undefined,
+        failedResults
+      );
+      expect.fail('Expected write failure.');
+    } catch (error) {
+      expect(error).to.be.instanceOf(WardenError);
+      expect((error as WardenError).code).to.equal('dml-failed');
+    }
+    expect(failedCreate.callCount).to.equal(2);
+    expect([...failedResults.keys()]).to.have.length(200);
+    expect(failedResults.get('199')?.[0]).to.include({ action: 'created', status: 'applied' });
+    expect(failedResults.has('200')).to.equal(false);
   });
 
   it('records row, transport, and missing-result failures and continues to the next phase', async () => {

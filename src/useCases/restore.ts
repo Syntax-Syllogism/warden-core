@@ -5,6 +5,7 @@ import { lifecycleMessage } from '../lifecycle/messages.js';
 import { failedResult, summarizeLifecycle } from '../lifecycle/output.js';
 import type { LifecycleResult, LifecycleUserResult, TargetRequest, LabelBundle } from '../lifecycle/types.js';
 import { loadAssignmentState } from '../lifecycle/assignmentState.js';
+import { readSnapshotFile } from '../lifecycle/snapshotState.js';
 import { runAssignmentCreates, runRecordUpdate } from '../lifecycle/dmlRunner.js';
 import { parseSnapshot } from '../spec/parse.js';
 import { restoreOptionsSchema, type RestoreOptions } from '../commandOptions.js';
@@ -85,7 +86,7 @@ const restorePlan = async (conn: Connection, options: RestoreOptions, ctx?: UseC
   const snapshotFile = options.snapshotDoc
     ? parseSnapshot(options.snapshotDoc)
     : options.snapshotPath
-    ? await (await import('../lifecycle/snapshotState.js')).readSnapshotFile(options.snapshotPath)
+    ? await readSnapshotFile(options.snapshotPath)
     : undefined;
   if (!snapshotFile) throw new Error('A snapshot document or path is required.');
   const fieldMap = await describeUserFields(conn);

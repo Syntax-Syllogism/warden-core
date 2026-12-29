@@ -70,9 +70,14 @@ processed so far, including the one that was interrupted. Later users were not
 attempted.
 
 `freeze` and `unfreeze` apply their updates in one collection write. A stop
-between its batches carries that write's `completedResults`. A cancellation
-during its last (or only) request is detected after every result is in, so the
-error carries `completedResults` and a `partialResult`.
+between its batches, or a later batch throwing after an earlier one completed,
+carries that write's `completedResults` and a `partialResult`. The
+`partialResult` lists the users needing no write plus those with a save result;
+users from the failing batch onward are left out, because their outcome is
+unknown or they were never sent. A cancellation during its last (or only)
+request is detected after every result is in, so the error carries the same two
+fields with every user. If no batch has completed, the error has neither field
+and the original error is passed through.
 
 ## Descriptors and option schemas
 

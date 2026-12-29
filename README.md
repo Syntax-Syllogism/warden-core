@@ -98,8 +98,8 @@ batch, the error includes `data.completedResults` with the ordered per-row
 results from the completed batches of that write. A thrown write keeps its
 `WardenError` code or gets `dml-failed`. `provision.apply`, `restore.apply`,
 and `strip.apply` also include `data.partialResult` once something has been
-written, as do `freeze.apply` and `unfreeze.apply` when cancelled during their
-last request; see
+written, as do `freeze.apply` and `unfreeze.apply` once a batch has completed;
+see
 [interrupted applies](docs/use-cases.md#interrupted-applies).
 Context lookup failures and conflicting before links are per-user errors.
 Structurally empty linking field names fail with `schema-invalid`;
