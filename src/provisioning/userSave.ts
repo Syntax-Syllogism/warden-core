@@ -70,11 +70,13 @@ const toAppliedGrant = (
   refsByKey: Map<string, string>,
   result: SaveResult
 ): AppliedGrant => {
-  const label = refs.labels?.[targetId]?.label ?? refs.labels?.[targetId]?.apiName;
+  const apiName = refs.labels?.[targetId]?.apiName;
+  const label = refs.labels?.[targetId]?.label ?? apiName;
   const matchedRefs = refsForTarget(refsByKey, targetId);
   return {
     type,
     targetId,
+    ...(apiName ? { apiName } : {}),
     ...(label ? { label } : {}),
     ...(matchedRefs.length > 0 ? { refs: matchedRefs } : {}),
     ...(typeof result.id === 'string' && result.id.length > 0 ? { assignmentId: result.id } : {}),

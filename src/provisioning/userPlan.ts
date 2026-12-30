@@ -20,6 +20,8 @@ export type AppliedGrantType = 'Permission Set' | 'Permission Set Group' | 'Publ
 export type AppliedGrant = {
   type: AppliedGrantType;
   targetId: string;
+  /** API name (Name or DeveloperName) from reference resolution; omit when unknown. */
+  apiName?: string;
   /** Display label from reference resolution; omit when unknown. */
   label?: string;
   /** Persona-definition reference strings that resolved to this targetId; omit when none. */

@@ -322,6 +322,7 @@ describe('provisioning userSave', () => {
       {
         type: 'Permission Set',
         targetId: '0PS000000000001',
+        apiName: 'PS_Api',
         label: 'Permission One',
         refs: ['PS_Api', '0PS000000000001'],
         assignmentId: '0PaPS1',
@@ -329,6 +330,7 @@ describe('provisioning userSave', () => {
       {
         type: 'Permission Set Group',
         targetId: '0PG000000000001',
+        apiName: 'PSG_Dev',
         label: 'PSG_Dev',
         refs: ['PSG_Dev', '0PG000000000001'],
         assignmentId: '0PaPSG1',
@@ -336,6 +338,7 @@ describe('provisioning userSave', () => {
       {
         type: 'Public Group',
         targetId: '00G000000000001',
+        apiName: 'Pub_Group',
         label: 'Public One',
         refs: ['Pub_Group'],
         assignmentId: '011PG1',

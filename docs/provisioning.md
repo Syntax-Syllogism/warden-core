@@ -122,7 +122,7 @@ user-row shape. `matchedBy` is explicitly `null` when no match field is
 available. Validation-failure rows retain available identity and match values,
 but have `matched: false` because they never reached matching. On live apply,
 each user row includes an optional `grants` list of assignments actually
-created by this run (`type`, `targetId`, optional `label`, `refs`, and
+created by this run (`type`, `targetId`, optional `apiName`, `label`, `refs`, and
 `assignmentId`); it is omitted when empty and on dry runs. CSV validation
 and save errors include a `path:line —` prefix when source metadata is
 available. Expected provisioning failures use core's default English messages

@@ -1000,6 +1000,7 @@ describe('command use cases', () => {
       {
         type: 'Permission Set',
         targetId: '0PS000000000001',
+        apiName: 'Support_User',
         label: 'Support User',
         refs: ['Support_User'],
         assignmentId: '0PaPS1',
@@ -1007,6 +1008,7 @@ describe('command use cases', () => {
       {
         type: 'Queue',
         targetId: '00G000000000001',
+        apiName: 'Support_Queue',
         label: 'Support Queue',
         refs: ['Support_Queue'],
         assignmentId: '011Q1',
@@ -1103,6 +1105,7 @@ describe('command use cases', () => {
       {
         type: 'Permission Set',
         targetId: '0PS000000000001',
+        apiName: 'Support_User',
         label: 'Support User',
         refs: ['Support_User'],
         assignmentId: '0PaPS1',
@@ -1110,6 +1113,7 @@ describe('command use cases', () => {
       {
         type: 'Queue',
         targetId: '00G000000000001',
+        apiName: 'Support_Queue',
         label: 'Support Queue',
         refs: ['Support_Queue'],
         assignmentId: '011Q1',
